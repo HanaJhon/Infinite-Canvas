@@ -34,6 +34,62 @@ Windows 用户也可直接双击根目录的 **`Lochou启动器.exe`**：图形�
 - 灵感库：[awesome-gpt-image-2](https://github.com/freestylefly/awesome-gpt-image-2) 541 个提示词案例 + 本地生成图，自动跟随上游更新
 - tools：Chrome 批量采集素材插件、PS 直连画布插件
 
+## 接入 AI Agent（MCP）
+
+本仓库自带一个 **MCP server**（`tools/canvas_mcp.py`），把画布能力包成 8 个工具，任何支持 MCP 的 agent 都能直接读写画布 —— Codex CLI、Claude Code、DeepSeek Harness、Gemini CLI、Cursor 等。手写 JSON-RPC，**不需要装任何依赖**。
+
+### 1. 启动主程序
+
+```bash
+python main.py          # Windows 用 ./python/python.exe main.py
+```
+
+### 2. 把 MCP 加进你的 agent
+
+先记好认证方式（三选一，推荐账号密码）：`IC_USER` / `IC_PASSWORD`，或 `IC_COOKIE="ic_session=<令牌>"`，或 `IC_SESSION=<令牌>`。
+
+**Claude Code** —— 二选一（手动加，或用 `agent_layer` 的 `prepare()` 自动写项目级 `.mcp.json`）：
+
+```bash
+claude mcp add infinite-canvas -e IC_USER=boss -e IC_PASSWORD=你的密码 -- python tools/canvas_mcp.py
+```
+
+```json
+{ "mcpServers": { "infinite-canvas": {
+  "command": "python", "args": ["tools/canvas_mcp.py"],
+  "env": { "IC_USER": "boss", "IC_PASSWORD": "你的密码", "IC_BASE_URL": "http://127.0.0.1:3000" } } } }
+```
+
+**Codex CLI** —— 写进 `~/.codex/config.toml`：
+
+```toml
+[mcp_servers.infinite-canvas]
+command = "python"
+args = ["D:/工作/无限画布/Infinite-Canvas/tools/canvas_mcp.py"]
+env = { IC_USER = "boss", IC_PASSWORD = "你的密码" }
+```
+
+**DeepSeek Harness / Gemini CLI / Cursor** —— 同样的 `command + args + env` 三个字段：DSH 在插件与 MCP 面板里添加；Gemini CLI 写 `~/.gemini/settings.json` 的 `mcpServers`；Cursor 写 `.cursor/mcp.json`。
+
+### 3. 对 agent 说人话
+
+> 用 canvas_list 找到「分镜」这张画布，canvas_load 看一下，然后把三个提示词节点各复制一份，标题加「-备选」。
+
+### 工具清单
+
+| 工具 | 作用 |
+|---|---|
+| `canvas_list` / `canvas_load` | 列画布 / 读整张画布（含 `updated_at`） |
+| `canvas_apply_ops` | 批量增改删节点。服务端自动读整份再写回，**保留 logs/settings**，强制乐观锁（别人改过就报冲突，不覆盖），删除自动写墓碑 |
+| `image_generate` / `video_generate` | 提交生图 / 生视频任务（`wait_seconds` 可等结果） |
+| `llm_chat` | 调画布的文本模型，参数同「LLM 节点」 |
+| `skill_read` | 读项目内置 Skill（项目红线都在里面） |
+| `credits_estimate` | 花钱前先估积分 |
+
+排错：`[canvas-mcp]` 日志走 stderr；报「未登录」= 账号密码没传对；报「冲突」= 画布同时被页面改过，重新 `canvas_load` 再来。
+
+需要把外部 CLI 当执行器反向调度（画布/小抽AI 里直接跑 `codex exec`、`claude -p`）时，用适配层 `agent_layer/`：`A.available()` 列出已安装的 agent，`A.resolve("claude").run(TurnRequest(...))` 拿到统一事件流。设计见 [docs/agent-adapter-design.md](docs/agent-adapter-design.md)。
+
 ## 自动更新
 版本号是三段式，从 `1.1.1` 起算，末段满 10 自动进位（`1.1.9` → `1.2.0`、`1.9.9` → `2.0`、`9.9` → `10`）。
 升版本请用 `python tools/bump_version.py`，**不要手改 `VERSION`**（手写 `1.1.10` 这类非规范式会让更新检测陷入死循环）。

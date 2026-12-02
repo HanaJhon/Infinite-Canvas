@@ -120,6 +120,8 @@ PROGRAM_DIRS = [
     "dist",
     "launcher",
     "tools",
+    # 统一 Agent 适配层（docs/agent-adapter-design.md 的实现；tools/canvas_mcp.py 在 tools/ 里）
+    "agent_layer",
     "workflows",
     "tests",
     "CLI",
