@@ -113,8 +113,33 @@ def _login(base_url: str) -> tuple[str, str, str]:
     return name, token, password
 
 
+def _pick_existing_provider(existing: list) -> dict | None:
+    """本站已经有启用的、带生图模型的通道 → 直接复用，别再让人填 Key。"""
+    for item in existing or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("enabled", True) and (item.get("image_models") or []):
+            return item
+    return None
+
+
 def _configure_provider(base_url: str, token: str, protocol: str = "openai") -> dict:
     print("\n—— 配置 API 通道（出图/问答都靠它）——")
+
+    # 读现有通道（公开列表不含密钥），就地更新/追加，再整份 PUT 回（保留下游已有通道的密钥）
+    existing = _http(base_url, "GET", "/api/providers", token=token).get("providers") or []
+
+    ready = _pick_existing_provider(existing)
+    force = os.environ.get("IC_MCP_FORCE_PROVIDER") in ("1", "true", "yes") or "--reconfigure-provider" in sys.argv
+    if ready and not force:
+        models = ready.get("image_models") or []
+        print(f"  [OK] 本站已有可用通道：{ready.get('name') or ready.get('id')}"
+              f"（{models[0]} 等 {len(models)} 个生图模型）")
+        print("  [OK] 直接复用，不必再填 API Key / Base URL（要重配设 IC_MCP_FORCE_PROVIDER=1）")
+        return {"id": ready.get("id"), "name": ready.get("name"),
+                "base_url": ready.get("base_url"), "protocol": ready.get("protocol") or "openai",
+                "reused": True}
+
     api_key = _ask_required("API Key", env="IC_MCP_KEY")
     base = _ask_required("Base URL", env="IC_MCP_API_BASE")
 
@@ -127,8 +152,6 @@ def _configure_provider(base_url: str, token: str, protocol: str = "openai") -> 
     name = _ask("通道显示名", "Gemini 官方" if protocol == "gemini" else "Agent 网关", env="IC_MCP_PROVIDER_NAME")
     provider_id = "agent_gemini" if protocol == "gemini" else "agent_openai"
 
-    # 读现有通道（公开列表不含密钥），就地更新/追加，再整份 PUT 回（保留下游已有通道的密钥）
-    existing = _http(base_url, "GET", "/api/providers", token=token).get("providers") or []
     providers = []
     replaced = False
     for item in existing:
@@ -297,7 +320,16 @@ def main() -> int:
     if "--remote" in sys.argv:
         i = sys.argv.index("--remote")
         remote = (sys.argv[i + 1] if len(sys.argv) > i + 1 else "").strip()
-    base_url = _ask("主程序地址", remote or os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000",
+    saved = {}
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with io.open(CONFIG_PATH, "r", encoding="utf-8") as fh:
+                saved = json.load(fh)
+        except (ValueError, OSError, UnicodeDecodeError):
+            saved = {}
+    base_url = _ask("主程序地址",
+                    remote or os.environ.get("IC_BASE_URL") or str(saved.get("base_url") or "")
+                    or "http://127.0.0.1:3000",
                     env="IC_MCP_BASE_URL").rstrip("/")
 
     # 探活（用公开接口；/api/app-info 需要登录，首次部署时还拿不到）
@@ -306,6 +338,13 @@ def main() -> int:
     except RuntimeError as exc:
         print(f"\n[错误] {exc}")
         return 1
+
+    if str(saved.get("base_url") or "").rstrip("/") == base_url:
+        # 同一台机器重跑：用上次的账号直接登录，不再问
+        if saved.get("user"):
+            os.environ.setdefault("IC_MCP_USER", str(saved.get("user")))
+        if saved.get("password"):
+            os.environ.setdefault("IC_MCP_PASSWORD", str(saved.get("password")))
 
     first_time = bool(status.get("need_setup"))
     print("  [OK] 已连上主程序" + ("（尚未初始化账号，请注册第一个管理员）" if first_time else ""))
@@ -316,7 +355,7 @@ def main() -> int:
     if need_email and not first_time:
         print("  注意：本站要求注册时填写邮箱，本引导只收用户名+密码；")
         print("        这种情况请先到网页 /login.html 注册，回来选 2 登录。")
-    mode = _ask("选择", default_mode, env="IC_MCP_MODE")
+    mode = _ask("选择", default_mode if first_time else "2", env="IC_MCP_MODE")
     if mode == "2":
         user, token, password = _login(base_url)
     else:
@@ -338,7 +377,8 @@ def main() -> int:
 
     print("\n════ 部署完成 ════")
     print(f"  账号：{user}")
-    print(f"  通道：{provider['id']}（协议 {provider['protocol']}）→ {provider['base_url']}")
+    print(f"  通道：{provider['id']}（协议 {provider['protocol']}）→ {provider['base_url']}"
+          + ("（复用本站已有通道）" if provider.get("reused") else ""))
     print(f"  配置已写：{CONFIG_PATH}")
     if install:
         _install_agent_configs()

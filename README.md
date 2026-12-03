@@ -63,13 +63,16 @@ python3 tools/canvas_mcp_setup.py --install
 
 它一次做完四件事：
 
-1. 问三组必填项（本站地址 / 用户名+密码 / API Key+Base URL），协议默认 OpenAI 通用网关不追问；
+1. 问必填项（本站地址 / 用户名+密码；**API Key+Base URL 只在站内还没有可用通道时才问**），协议默认 OpenAI 通用网关不追问；
 2. 把结果写进 `data/mcp_agent_config.json`（本机、已进 `.gitignore`）；
 3. **把 MCP 配置自动写进本机已装的 agent**：Claude Code（当前目录 `.mcp.json`）、Cursor（`.cursor/mcp.json`）、
    Codex CLI（`~/.codex/config.toml`）、Gemini CLI（`~/.gemini/settings.json`）；其它 agent（DSH / Cline / Windsurf / Copilot）会打印一段可直接粘贴的 JSON；
 4. 提示你重启 agent（重启后能看到 9 个画布工具）。
 
 **已经配过一次**的机器，重跑同一条命令 = 只补写 agent 配置，不再问账号密码（要重配设 `IC_MCP_FORCE=1`）。
+
+**对方站点已经配好 API 通道**（局域网 / 公网上的现成站点）时，脚本会直接复用站内那个通道，**不会再向你要 API Key 和 Base URL**；
+只有站内一个可用生图通道都没有，才要求填。想强行覆盖成自己的通道：设 `IC_MCP_FORCE_PROVIDER=1`。
 
 **不想手动敲键盘**（也方便让 agent 自己跑），全部用环境变量给：
 
@@ -115,7 +118,7 @@ python3 tools/canvas_mcp_setup.py
 |---|---|
 | 本站地址 | 直接回车 = `http://127.0.0.1:3000`；连局域网其它机器才改 |
 | 用户名 / 密码 | 已在网页注册过就选「登录」，没有就选「注册」（注册即时生效，第一个账号自动是管理员） |
-| API Key / Base URL | agent 出图时用；协议默认 **OpenAI 通用网关**，不会追问 |
+| API Key / Base URL | agent 出图时用；协议默认 **OpenAI 通用网关**，不会追问。站点已有可用通道时**跳过不问**，直接复用 |
 
 想用 Gemini 官方协议，加参数重跑：`--gemini`。
 结果写进 `data/mcp_agent_config.json`（只在本机，已被 `.gitignore` 覆盖），
