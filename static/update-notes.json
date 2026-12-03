@@ -1,42 +1,13 @@
 {
-  "version": "1.4.4",
-  "updated_at": 1796284121,
+  "version": "1.4.5",
+  "updated_at": 1796290000,
   "items": [
-    {
-      "type": "feat",
-      "text": "新增 MCP 接入，Codex / Claude Code / Cursor / Windsurf / Cline / DSH 等 agent 可直接调用画布能力（列画布、读节点、改画布、出图、出视频、查积分）"
-    },
-    {
-      "type": "feat",
-      "text": "首次部署交互式引导：一条命令完成注册登录 + 配置 API 通道，只问用户名密码和 Key / Base URL，协议默认 OpenAI 通用网关"
-    },
-    {
-      "type": "feat",
-      "text": "agent 出图后自动打开画布页便于协同；新增 open_canvas 工具可跳到指定画布"
-    },
-    {
-      "type": "feat",
-      "text": "新增远程 MCP：公网 / 局域网在线 agent 通过 Bearer 令牌接入（管理员开关，默认关闭）"
-    },
-    {
-      "type": "feat",
-      "text": "MCP 画布页自动隐藏小抽AI 面板与悬浮入口"
-    },
-    {
-      "type": "fix",
-      "text": "画布 Agent 不再创建空白提示词节点"
-    },
-    {
-      "type": "fix",
-      "text": "图片节点按原图比例自适应，不再被裁成方图"
-    },
-    {
-      "type": "fix",
-      "text": "修复 MCP 估费：视频不再算成 0 积分，工具参数改为扁平写法"
-    },
-    {
-      "type": "feat",
-      "text": "MCP 调用自动留账本（data/mcp_runs/），产物默认保留"
-    }
+    {"type": "feat", "text": "API 设置页新增「MCP 接入」卡片：一个开关就能放行局域网 / 云端 agent，卡片里直接给（局域网地址 / 当前地址 / 令牌）三行可复制内容，关掉开关地址立即失效。"},
+    {"type": "feat", "text": "一条命令接入：canvas_mcp_setup.py --install 自动把配置写进 Claude Code、Cursor、Codex、Gemini CLI，其余 agent 打印可直接粘贴的 JSON。"},
+    {"type": "feat", "text": "首次部署引导会自动复用站点已有的生图通道，不再重复索要 API Key / Base URL。"},
+    {"type": "fix", "text": "修掉 README 里写了、页面上却找不到的「远程 MCP 开关」：现在确实有开关，局域网和公网两种接法都写了完整步骤和排错表。"},
+    {"type": "fix", "text": "内网 IP 探测会跳过代理 / 组网工具给出的假地址（198.18.x），不再把局域网地址填成连不通的那个。"},
+    {"type": "fix", "text": "修掉引导脚本在简体中文控制台直接崩溃的问题（emoji 无法用 GBK 编码）。"},
+    {"type": "improve", "text": "README 重写：启动方式、账号注册、API 配置、各 agent 配置、局域网与公网接入、常见故障，按步骤重排。"}
   ]
 }
