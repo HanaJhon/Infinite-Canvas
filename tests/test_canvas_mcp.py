@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -81,7 +82,8 @@ class Stub(BaseHTTPRequestHandler):
 
 class Mcp:
     def __init__(self, base_url, extra_env=None):
-        env = dict(os.environ, IC_BASE_URL=base_url, IC_TIMEOUT="20")
+        env = dict(os.environ, IC_BASE_URL=base_url, IC_TIMEOUT="20",
+                   IC_MCP_JOURNAL_DIR=os.path.join(tempfile.gettempdir(), "canvas_mcp_test_runs"))
         env.pop("IC_COOKIE", None)
         env.pop("IC_SESSION", None)
         env.pop("IC_USER", None)

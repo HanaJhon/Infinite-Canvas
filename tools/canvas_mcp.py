@@ -31,6 +31,8 @@ import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_URL = (os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000").rstrip("/")
+# 产物留档：每次工具调用的账本落在项目里，便于复用与追溯（画布/图片本身也别删）。
+JOURNAL_DIR = os.environ.get("IC_MCP_JOURNAL_DIR") or os.path.join(ROOT, "data", "mcp_runs")
 TIMEOUT = float(os.environ.get("IC_TIMEOUT") or 120)
 SESSION_COOKIE = "ic_session"
 PROTOCOL_VERSION = "2024-11-05"
@@ -415,6 +417,42 @@ def _err(msg_id, code, message):
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
 
 
+def _journal(tool: str, args: dict, result, error: str, ms: int) -> None:
+    """把一次工具调用记进 data/mcp_runs/YYYY-MM-DD.jsonl：谁、对哪张画布、生成了什么。"""
+    def trim(v):
+        if isinstance(v, str):
+            return v if len(v) <= 200 else v[:200] + "…"
+        if isinstance(v, dict):
+            return {k: trim(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [trim(x) for x in v[:20]]
+        return v
+
+    rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "tool": tool, "ms": ms,
+           "args": trim(args or {}), "error": error or None}
+    if isinstance(result, dict):
+        for key in ("canvas_id", "task_id", "id", "status"):
+            if result.get(key):
+                rec[key] = trim(result[key])
+        urls = []
+        for src in (result.get("images"), result.get("outputs")):
+            for item in (src or []):
+                url = item.get("url") if isinstance(item, dict) else item
+                if isinstance(url, str):
+                    urls.append(url)
+        if urls:
+            rec["images"] = urls
+        if isinstance(result.get("stats"), dict):
+            rec["stats"] = trim(result["stats"])
+    try:
+        os.makedirs(JOURNAL_DIR, exist_ok=True)
+        path = os.path.join(JOURNAL_DIR, time.strftime("%Y-%m-%d") + ".jsonl")
+        with open(path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass  # 留档失败不能拖垮工具调用
+
+
 def handle(msg: dict) -> dict | None:
     method = msg.get("method")
     msg_id = msg.get("id")
@@ -441,10 +479,14 @@ def handle(msg: dict) -> dict | None:
         if not spec:
             return _err(msg_id, -32602, f"未知工具：{name}")
         try:
+            started = time.time()
             result = spec["handler"](params.get("arguments") or {})
+            _journal(name, params.get("arguments") or {}, result, "", int((time.time() - started) * 1000))
         except ToolError as exc:
+            _journal(name, params.get("arguments") or {}, None, str(exc), 0)
             return _ok(msg_id, {"content": [{"type": "text", "text": str(exc)}], "isError": True})
         except Exception as exc:  # 兜底：任何实现异常都别让 agent 卡死
+            _journal(name, params.get("arguments") or {}, None, f"{type(exc).__name__}: {exc}", 0)
             return _ok(msg_id, {"content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}], "isError": True})
         return _ok(msg_id, {
             "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2)}],

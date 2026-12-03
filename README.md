@@ -88,6 +88,8 @@ env = { IC_USER = "boss", IC_PASSWORD = "你的密码" }
 
 排错：`[canvas-mcp]` 日志走 stderr；报「未登录」= 账号密码没传对；报「冲突」= 画布同时被页面改过，重新 `canvas_load` 再来。
 
+**产物留档**：每次工具调用都会自动写一行账本到 `data/mcp_runs/YYYY-MM-DD.jsonl`（工具名、参数、`canvas_id`、`task_id`、产出图片 URL、耗时、错误）。agent 用完画布**不要 purge**，出图文件也留在 `assets/output/` —— 想追溯某张图是怎么来的，查账本比翻画布 JSON 快得多。要换目录可用 `IC_MCP_JOURNAL_DIR`。
+
 需要把外部 CLI 当执行器反向调度（画布/小抽AI 里直接跑 `codex exec`、`claude -p`）时，用适配层 `agent_layer/`：`A.available()` 列出已安装的 agent，`A.resolve("claude").run(TurnRequest(...))` 拿到统一事件流。设计见 [docs/agent-adapter-design.md](docs/agent-adapter-design.md)。
 
 ## 自动更新
