@@ -163,6 +163,16 @@ def main():
         assert put["logs"] == [{"keep": True}], "全量 PUT 不能清空 logs"
         assert put["settings"] == {"model": "nano-banana-2.1"}
         assert put["title"] == "测试画布" and put["viewport"]["scale"] == 1
+
+        # ④b agent 新建节点常忘编 id：服务端自动补一个，不能静默跳过
+        err, data = mcp.call("canvas_apply_ops", {
+            "canvas_id": "c1",
+            "ops": [{"op": "add", "node": {"type": "smart-prompt", "prompt": "一只猫"}}],
+        })
+        assert not err and data["stats"]["added"] == 1, data
+        new_nodes = RECORD["puts"][-1]["nodes"]
+        added = [n for n in new_nodes if n.get("type") == "smart-prompt"]
+        assert added and str(added[0].get("id") or "").startswith("n_"), added
         ids = [n["id"] for n in put["nodes"]]
         assert ids == ["n1", "n3"], ids
         assert put["nodes"][0]["x"] == 99, put["nodes"][0]

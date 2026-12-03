@@ -27,6 +27,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASE_URL = (os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000").rstrip("/")
@@ -151,6 +152,10 @@ def _merge_ops(canvas: dict, ops: list, base_updated_at: int) -> tuple[dict, lis
             continue
         kind = str(op.get("op") or "").lower()
         node = op.get("node")
+        if kind in ("add", "upsert") and isinstance(node, dict) and not (op.get("id") or node.get("id")):
+            # agent 新建节点时常忘了编 id：给它补一个，否则会被当成脏数据静默跳过
+            node = dict(node)
+            node["id"] = f"n_{uuid.uuid4().hex[:12]}"
         node_id = str(op.get("id") or (node or {}).get("id") or "")
         if kind in ("add", "update", "upsert"):
             if not isinstance(node, dict) or not node_id:
