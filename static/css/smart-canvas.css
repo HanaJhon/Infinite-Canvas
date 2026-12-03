@@ -1684,6 +1684,11 @@ input[type=range].smart-range::-webkit-slider-thumb { -webkit-appearance:none; w
    ⚠️ 用 display:none 而不是删元素：删了 `document.getElementById('agentToggle')` 变 null，
       下面几处 addEventListener 会直接报错，整个画布脚本挂掉。 */
 .agent-toggle { display:none !important; }
+/* MCP 协作模式（URL ?mcp=1）：agent 出图后把画布页推给用户，隐藏小抽AI 面板与入口，
+   只留画布本身，避免 AI 对话窗口干扰协同。is-mcp 类由 smart-canvas.js 顶部按 URL 参数加在 html/body 上。 */
+.is-mcp .agent-panel { display:none !important; }
+.is-mcp .agent-toggle { display:none !important; }
+.is-mcp #xvai-entry { display:none !important; }
 /* 它原本占 right:454px（宽 96 + 12 间距），隐藏后这一段会空出来 —— 把「灵感库」补上去，
    否则工具栏中间会留一个洞（工作流在 346~442，灵感库原来在 574）。
    ⚠️ 改的是下面 1620 行那条主规则里的 right 值；**不要在这里再写一条** ——

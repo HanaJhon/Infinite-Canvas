@@ -36,7 +36,7 @@ Windows 用户也可直接双击根目录的 **`Lochou启动器.exe`**：图形�
 
 ## 接入 AI Agent（MCP）
 
-本仓库自带一个 **MCP server**（`tools/canvas_mcp.py`），把画布能力包成 8 个工具，任何支持 MCP 的 agent 都能直接读写画布 —— Codex CLI、Claude Code、DeepSeek Harness、Gemini CLI、Cursor 等。手写 JSON-RPC，**不需要装任何依赖**。
+本仓库自带一个 **MCP server**（`tools/canvas_mcp.py`），把画布能力包成 9 个工具，任何支持 MCP 的 agent 都能直接读写画布 —— Codex CLI、Claude Code、DeepSeek Harness、Gemini CLI、Cursor 等。手写 JSON-RPC，**不需要装任何依赖**。
 
 ### 1. 启动主程序
 
@@ -44,20 +44,33 @@ Windows 用户也可直接双击根目录的 **`Lochou启动器.exe`**：图形�
 python main.py          # Windows 用 ./python/python.exe main.py
 ```
 
-### 2. 把 MCP 加进你的 agent
+### 2. 首次部署引导（注册账号 + 配 API 通道）
 
-先记好认证方式（三选一，推荐账号密码）：`IC_USER` / `IC_PASSWORD`，或 `IC_COOKIE="ic_session=<令牌>"`，或 `IC_SESSION=<令牌>`。
+第一次部署只需要跑一次交互式引导，它会一步步带你完成「连主程序 → 注册账号 → 配 API 通道」：
+
+```bash
+./python/python.exe tools/canvas_mcp_setup.py
+```
+
+- **账号必填项**：用户名 + 密码（注册新账号，或登录已有账号）。
+- **API 必填项**：API Key + Base URL。协议默认 **openai 通用网关**，不追问；
+  只有想用 Gemini 官方协议时才重跑 `./python/python.exe tools/canvas_mcp_setup.py --gemini`。
+- 引导会把结果写进 `data/mcp_agent_config.json`（本机、已被 .gitignore 覆盖），
+  MCP server 启动时自动读取 —— **之后各 agent 的 MCP 配置里都不用再写账号密码**。
+
+### 3. 把 MCP 加进你的 agent
+
+引导跑完后，各 agent 只需一条 `command + args`，无需 env（会自动读上面的配置）：
 
 **Claude Code** —— 二选一（手动加，或用 `agent_layer` 的 `prepare()` 自动写项目级 `.mcp.json`）：
 
 ```bash
-claude mcp add infinite-canvas -e IC_USER=boss -e IC_PASSWORD=你的密码 -- python tools/canvas_mcp.py
+claude mcp add infinite-canvas -- python tools/canvas_mcp.py
 ```
 
 ```json
 { "mcpServers": { "infinite-canvas": {
-  "command": "python", "args": ["tools/canvas_mcp.py"],
-  "env": { "IC_USER": "boss", "IC_PASSWORD": "你的密码", "IC_BASE_URL": "http://127.0.0.1:3000" } } } }
+  "command": "python", "args": ["tools/canvas_mcp.py"] } } }
 ```
 
 **Codex CLI** —— 写进 `~/.codex/config.toml`：
@@ -66,12 +79,14 @@ claude mcp add infinite-canvas -e IC_USER=boss -e IC_PASSWORD=你的密码 -- py
 [mcp_servers.infinite-canvas]
 command = "python"
 args = ["D:/工作/无限画布/Infinite-Canvas/tools/canvas_mcp.py"]
-env = { IC_USER = "boss", IC_PASSWORD = "你的密码" }
 ```
 
-**DeepSeek Harness / Gemini CLI / Cursor** —— 同样的 `command + args + env` 三个字段：DSH 在插件与 MCP 面板里添加；Gemini CLI 写 `~/.gemini/settings.json` 的 `mcpServers`；Cursor 写 `.cursor/mcp.json`。
+**DeepSeek Harness / Gemini CLI / Cursor** —— 同样的 `command + args` 两个字段：DSH 在插件与 MCP 面板里添加；Gemini CLI 写 `~/.gemini/settings.json` 的 `mcpServers`；Cursor 写 `.cursor/mcp.json`。
 
-### 3. 对 agent 说人话
+> 想覆盖引导配置（换账号、指别的服务器），用环境变量：`IC_USER` / `IC_PASSWORD` / `IC_BASE_URL`
+> （或 `IC_COOKIE="ic_session=<令牌>"` / `IC_SESSION=<令牌>`）。环境变量优先级高于引导配置。
+
+### 4. 对 agent 说人话
 
 > 用 canvas_list 找到「分镜」这张画布，canvas_load 看一下，然后把三个提示词节点各复制一份，标题加「-备选」。
 
@@ -85,8 +100,11 @@ env = { IC_USER = "boss", IC_PASSWORD = "你的密码" }
 | `llm_chat` | 调画布的文本模型，参数同「LLM 节点」 |
 | `skill_read` | 读项目内置 Skill（项目红线都在里面） |
 | `credits_estimate` | 花钱前先估积分 |
+| `open_canvas` | 在用户浏览器打开画布页（`mcp=1` 隐藏小抽AI），方便实时看结果、协同 |
 
-排错：`[canvas-mcp]` 日志走 stderr；报「未登录」= 账号密码没传对；报「冲突」= 画布同时被页面改过，重新 `canvas_load` 再来。
+**出图自动跳转**：`image_generate` 成功后默认会自动在浏览器打开画布页（带 `mcp=1`，隐藏小抽AI 面板与入口，只留画布本身），让你实时看到结果、和 agent 协同。要关掉设 `IC_MCP_AUTO_OPEN=0`。
+
+排错：`[canvas-mcp]` 日志走 stderr；报「未登录」= 账号密码没传对（重跑一次引导）；报「冲突」= 画布同时被页面改过，重新 `canvas_load` 再来。
 
 **产物留档**：每次工具调用都会自动写一行账本到 `data/mcp_runs/YYYY-MM-DD.jsonl`（工具名、参数、`canvas_id`、`task_id`、产出图片 URL、耗时、错误）。agent 用完画布**不要 purge**，出图文件也留在 `assets/output/` —— 想追溯某张图是怎么来的，查账本比翻画布 JSON 快得多。要换目录可用 `IC_MCP_JOURNAL_DIR`。
 

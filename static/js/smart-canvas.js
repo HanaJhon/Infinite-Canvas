@@ -9,6 +9,15 @@ if(isEmbedded){
         else window.addEventListener('DOMContentLoaded', () => document.body.classList.add('is-embedded'));
     } catch(e){}
 }
+// MCP 协作模式：?mcp=1 时隐藏小抽AI 面板与入口（agent 出图后把画布页推给用户看结果/协同）。
+const isMcpMode = params.get('mcp') === '1';
+if(isMcpMode){
+    try {
+        document.documentElement.classList.add('is-mcp');
+        if(document.body) document.body.classList.add('is-mcp');
+        else window.addEventListener('DOMContentLoaded', () => document.body?.classList.add('is-mcp'));
+    } catch(e){}
+}
 const CANVAS_LIST_PROJECT_KEY = 'canvasListCurrentProjectId';
 const shell = document.getElementById('shell');
 const world = document.getElementById('world');

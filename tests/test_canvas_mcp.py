@@ -136,7 +136,7 @@ def main():
         listed = mcp.send("tools/list", {})
         names = [t["name"] for t in listed["result"]["tools"]]
         assert names == ["canvas_list", "canvas_load", "canvas_apply_ops", "llm_chat",
-                         "image_generate", "video_generate", "skill_read", "credits_estimate"], names
+                         "image_generate", "video_generate", "skill_read", "credits_estimate", "open_canvas"], names
         for tool in listed["result"]["tools"]:
             assert tool["inputSchema"]["type"] == "object", tool
             assert tool["description"].strip(), tool

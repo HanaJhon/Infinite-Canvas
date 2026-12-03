@@ -7,13 +7,17 @@
 
     python tools/canvas_mcp.py
 
-环境变量（认证三选一，推荐账号密码）：
+首次部署：先跑 `python tools/canvas_mcp_setup.py` 交互式完成「注册账号 + 配 API 通道」，
+它会写 `data/mcp_agent_config.json`（本脚本自动读取，无需再设环境变量）。
+
+环境变量（认证三选一，推荐账号密码；不设则回落到上面的引导配置）：
     IC_BASE_URL   主程序地址，默认 http://127.0.0.1:3000（调试可指 3011）
     IC_USER       账号名，配 IC_PASSWORD 时自动登录换会话令牌
     IC_PASSWORD   密码
     IC_COOKIE     `Cookie:` 头原文，例如 "ic_session=xxxx"
     IC_SESSION    只给会话令牌时用它（会自动拼成 ic_session=...）
     IC_TIMEOUT    单次 HTTP 超时秒数，默认 120
+    IC_MCP_AUTO_OPEN  出图成功后是否自动在浏览器打开画布页，默认 1（设 0 关闭）
 
 安全：写画布一律走 PUT /api/canvases/{id} 并强制带 base_updated_at（乐观锁，
 冲突即失败，绝不重试覆盖）；不会调用 purge。
@@ -30,12 +34,29 @@ import urllib.request
 import uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE_URL = (os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000").rstrip("/")
+# 首次部署引导（tools/canvas_mcp_setup.py）会把账号/密码/地址写进这里，
+# 省得手动设 IC_USER / IC_PASSWORD / IC_BASE_URL 三个环境变量。环境变量优先级更高。
+_SETUP_PATH = os.path.join(ROOT, "data", "mcp_agent_config.json")
+
+
+def _load_setup_config() -> dict:
+    try:
+        with open(_SETUP_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+_SETUP_CONFIG = _load_setup_config()
+BASE_URL = (os.environ.get("IC_BASE_URL") or _SETUP_CONFIG.get("base_url") or "http://127.0.0.1:3000").rstrip("/")
 # 产物留档：每次工具调用的账本落在项目里，便于复用与追溯（画布/图片本身也别删）。
 JOURNAL_DIR = os.environ.get("IC_MCP_JOURNAL_DIR") or os.path.join(ROOT, "data", "mcp_runs")
 TIMEOUT = float(os.environ.get("IC_TIMEOUT") or 120)
 SESSION_COOKIE = "ic_session"
 PROTOCOL_VERSION = "2024-11-05"
+# 出图成功后是否自动在浏览器打开画布页（便于用户实时看结果、协同）。设 0 关掉。
+AUTO_OPEN = os.environ.get("IC_MCP_AUTO_OPEN", "1") not in ("0", "false", "no", "off")
 
 # 本地回环请求必须绕开系统代理（本机代理 127.0.0.1:17891 会把 localhost 也吞掉）
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -67,9 +88,9 @@ def _cookie_header() -> str:
 
 
 def login() -> str:
-    """用 IC_USER / IC_PASSWORD 换会话令牌（结果缓存在进程内）。"""
-    name = (os.environ.get("IC_USER") or "").strip()
-    password = os.environ.get("IC_PASSWORD") or ""
+    """用 IC_USER / IC_PASSWORD（或引导配置里的账号）换会话令牌（结果缓存在进程内）。"""
+    name = (os.environ.get("IC_USER") or _SETUP_CONFIG.get("user") or "").strip()
+    password = os.environ.get("IC_PASSWORD") or _SETUP_CONFIG.get("password") or ""
     if not name or not password:
         return ""
     data = _http("POST", "/api/auth/login", {"name": name, "password": password})
@@ -285,7 +306,12 @@ def tool_image_generate(args: dict) -> dict:
     task_id = created.get("task_id") or task.get("id")
     if not task_id:
         return created
-    return _poll_image_task(str(task_id), float(args.get("wait_seconds") or 0))
+    result = _poll_image_task(str(task_id), float(args.get("wait_seconds") or 0))
+    # 出图成功 + 开了自动跳转：在浏览器打开画布页，方便用户实时看结果、协同（mcp=1 隐藏小抽AI）
+    if AUTO_OPEN:
+        canvas_id = str((body.get("canvas_id") or "").strip())
+        _open_browser(_open_canvas_url(canvas_id))
+    return result
 
 
 def tool_video_generate(args: dict) -> dict:
@@ -303,6 +329,28 @@ def tool_skill_read(args: dict) -> dict:
 def tool_credits_estimate(args: dict) -> dict:
     body = args.get("payload") if isinstance(args.get("payload"), dict) else args
     return call_api("POST", "/api/credits/estimate", body)
+
+
+def _open_canvas_url(canvas_id: str) -> str:
+    """画布页 URL：带 mcp=1 隐藏小抽AI，让用户在浏览器里看结果/协同。没 id 就开画布列表页。"""
+    if canvas_id:
+        return f"{BASE_URL}/static/smart-canvas.html?id={canvas_id}&mcp=1"
+    return f"{BASE_URL}/static/canvas-list.html"
+
+
+def _open_browser(url: str) -> bool:
+    try:
+        import webbrowser
+        return bool(webbrowser.open(url))
+    except Exception:
+        return False
+
+
+def tool_open_canvas(args: dict) -> dict:
+    canvas_id = str(args.get("canvas_id") or "").strip()
+    url = _open_canvas_url(canvas_id)
+    opened = _open_browser(url)
+    return {"url": url, "opened": opened, "mcp": True, "note": "已在浏览器打开画布（隐藏小抽AI）" if opened else "未能自动打开浏览器，请手动打开上面的 url"}
 
 
 TOOLS = {
@@ -402,6 +450,17 @@ TOOLS = {
                 "payload": {"type": "object", "description": "也可以直接把整个请求体塞进来"},
             },
             "required": ["model"],
+        },
+    },
+    "open_canvas": {
+        "handler": tool_open_canvas,
+        "description": (
+            "在用户默认浏览器里打开一张画布（带 mcp=1，隐藏小抽AI），让用户实时看到结果、方便协同。"
+            "给 canvas_id 打开指定画布；不给则打开画布列表页。生成图片后建议调一次，把页面推到用户面前。"
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {"canvas_id": {"type": "string", "description": "要打开的 canvas_id，省略则打开画布列表页"}},
         },
     },
 }

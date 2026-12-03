@@ -128,3 +128,10 @@
 6. **产物必须留在项目里**：出图 / 出视频 / 建画布这类动作，结束后**不要** purge 画布、不要删 `assets/output/` 里的文件。
    - 画布一律用正式标题（`<主题> · <日期>`），不要用 `__test__` 前缀；只有确实测到画布数据安全时才用一次性画布，且用完改为保留。
    - 每次 MCP 调用都会自动记进 `data/mcp_runs/YYYY-MM-DD.jsonl`（工具名、参数、canvas_id、task_id、产出图片 URL、耗时），追溯看这里，不要去翻画布 JSON。
+
+## 九、MCP 工具与协同
+
+- `image_generate` 出图成功后**默认会自动在用户浏览器打开画布页**（带 `mcp=1`），让用户实时看到结果、和你协同。要关掉设 `IC_MCP_AUTO_OPEN=0`。
+- `open_canvas`（无参，或传 `canvas_id`）手动打开画布页，同样是 `mcp=1` 模式。
+- `mcp=1` 的画布页会**自动隐藏小抽AI 面板与右下角入口**（`.is-mcp` 类），只留画布本身，专注看结果。
+- 首次部署的交互式引导见 `tools/canvas_mcp_setup.py`（注册账号 + 配 API 通道，结果写 `data/mcp_agent_config.json`，MCP 自动读取，agent 配置里不用再写账号密码）。
