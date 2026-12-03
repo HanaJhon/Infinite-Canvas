@@ -85,7 +85,7 @@ def _register(base_url: str) -> tuple[str, str, str]:
     if not token:
         raise RuntimeError("注册成功但没拿到令牌，检查主程序版本")
     role = (data.get("user") or {}).get("role") or "member"
-    print(f"  ✅ 注册成功（{name}，角色 {role}）。")
+    print(f"  [OK] 注册成功（{name}，角色 {role}）。")
     return name, token, password
 
 
@@ -97,7 +97,7 @@ def _login(base_url: str) -> tuple[str, str, str]:
     token = str(data.get("token") or "")
     if not token:
         raise RuntimeError("登录失败，检查用户名/密码")
-    print(f"  ✅ 登录成功（{name}）。")
+    print(f"  [OK] 登录成功（{name}）。")
     return name, token, password
 
 
@@ -134,8 +134,23 @@ def _configure_provider(base_url: str, token: str, protocol: str = "openai") -> 
             "image_models": [], "chat_models": [], "api_key": api_key,
         })
     _http(base_url, "PUT", "/api/providers", providers, token=token)
-    print(f"  ✅ 通道已保存（{provider_id}，协议 {protocol}）。")
+    print(f"  [OK] 通道已保存（{provider_id}，协议 {protocol}）。")
     return {"id": provider_id, "name": name, "base_url": base, "protocol": protocol, "api_key": api_key}
+
+
+def _ensure_remote_enabled(base_url: str, token: str) -> None:
+    """把远程 MCP 开关打开（管理员才有权限；非管理员只提示，不中断）。"""
+    try:
+        info = _http(base_url, "GET", "/api/mcp/info")
+    except RuntimeError:
+        return
+    if info.get("enabled"):
+        return
+    try:
+        _http(base_url, "PUT", "/api/mcp/settings", {"remote_enabled": True}, token)
+        print("  已顺手打开远程 MCP 开关")
+    except RuntimeError as exc:
+        print(f"  打不开远程 MCP 开关（需要管理员）：{exc}")
 
 
 def _print_remote_config(base_url: str, token: str) -> None:
@@ -157,9 +172,9 @@ def _print_remote_config(base_url: str, token: str) -> None:
     }
     print("\n════ 在线 agent（远程 MCP）接入信息 ════")
     if not info:
-        print("  ⚠️ 读不到 /api/mcp/info，主程序可能不是新版（< 1.4.4）")
+        print("  注意：读不到 /api/mcp/info，主程序可能不是新版（< 1.4.4）")
     elif not info.get("enabled"):
-        print("  ⚠️ 本站还没打开远程 MCP。管理员打开后重跑本命令：")
+        print("  注意：本站还没打开远程 MCP。管理员打开后重跑本命令：")
         print("      PUT /api/mcp/settings  {\"remote_enabled\": true}")
     print(f"  MCP 地址：{endpoint}")
     print(f"  认证头：Authorization: Bearer {token}")
@@ -173,6 +188,10 @@ def _print_remote_config(base_url: str, token: str) -> None:
 
 
 def main() -> int:
+    try:
+        sys.stdout.reconfigure(errors="replace")  # 老版 Windows 控制台是 GBK，别为一个符号崩掉整个引导
+    except Exception:
+        pass
     print("Infinite-Canvas MCP 首次部署引导\n")
     protocol = os.environ.get("IC_MCP_PROTOCOL") or ("gemini" if "--gemini" in sys.argv else "openai")
     if protocol not in ("openai", "gemini"):
@@ -187,11 +206,11 @@ def main() -> int:
     try:
         status = _http(base_url, "GET", "/api/auth/status")
     except RuntimeError as exc:
-        print(f"\n❌ {exc}")
+        print(f"\n[错误] {exc}")
         return 1
 
     first_time = bool(status.get("need_setup"))
-    print("  ✅ 已连上主程序" + ("（尚未初始化账号，请注册第一个管理员）" if first_time else ""))
+    print("  [OK] 已连上主程序" + ("（尚未初始化账号，请注册第一个管理员）" if first_time else ""))
     signup = status.get("signup") or {}
     need_email = bool(signup.get("require_email")) or bool(signup.get("require_email_verify"))
     default_mode = "1" if first_time else "2"
@@ -209,6 +228,7 @@ def main() -> int:
         # 远程站点：API 通道由它的管理员配好，这里只输出在线 agent 的接入信息
         print("\n════ 远程接入 ════")
         print(f"  账号：{user}")
+        _ensure_remote_enabled(base_url, token)
         _print_remote_config(base_url, token)
         return 0
 

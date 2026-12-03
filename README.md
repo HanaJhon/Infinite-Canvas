@@ -172,67 +172,103 @@ echo {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}} | .\python\pytho
 
 需要把外部 CLI 当执行器反向调度（画布 / 小抽AI 里直接跑 `codex exec`、`claude -p`）时，用适配层 `agent_layer/`：`A.available()` 列出已安装的 agent，`A.resolve("claude").run(TurnRequest(...))` 拿到统一事件流。设计文档在仓库内 `docs/agent-adapter-design.md`（开发向，不随安装包分发）。
 
-### 第 5 步：远程接入（给豆包、扣子这类云端 agent）
+### 第 5 步：局域网 / 公网部署（给别的设备、别的电脑、云端 agent 用）
 
-本地 stdio 版只适合装在你电脑上的 agent。**豆包、扣子、网页版 Claude** 这类跑在云端的 agent 拿不到
-你的本地进程，走 HTTP：
+同一台机器上的 agent 用前面第 3 步的 stdio 就行，什么都不用开。
+要让**别的机器**或**云端 agent** 接入，改用 HTTP 传输，动作固定四步：**开开关 → 拿 URL + 令牌 → 贴进 agent → 验证**。
 
-1. **把站点暴露出去**：反代到 HTTPS（Caddy / Nginx / Cloudflare Tunnel 都行）。
-   ⚠️ 不要用裸露的 `http://` 公网地址 —— 令牌会明文过网。
-2. **管理员打开开关**（默认关闭）：
+先选路线：
 
-   ```bash
-   curl -X PUT https://canvas.example.com/api/mcp/settings \
-        -H  "Content-Type: application/json" \
-        -H  "Cookie: ic_session=<你的会话令牌>" \
-        -d  '{"remote_enabled": true}'
+| 你的 agent 在哪 | 走哪条 | 需要准备什么 |
+|---|---|---|
+| 同一台电脑（Claude Code / Codex / DSH / Cursor） | 第 3 步 stdio | 无（不用开开关） |
+| 同一局域网的另一台电脑 / 手机 | **A. 局域网** | 内网 IP，HTTP 即可 |
+| 豆包 / 扣子 / 网页版 Claude 等云端 agent | **B. 公网** | 公网 HTTPS 地址（没域名用 Cloudflare Tunnel） |
+
+> 云端 agent 跑在别人的服务器上，**永远连不到 `192.168.x.x` 或 `127.0.0.1`**，必须给公网地址。
+
+#### A. 局域网（最省事，两分钟配好）
+
+1. 查本机内网 IP：命令行执行 `ipconfig`，取以太网 / Wi-Fi 那张网卡的「IPv4 地址」，例如 `192.168.1.228`。
+   服务本来就监听 `0.0.0.0`，**启动参数不用改**。
+2. 用对方设备（另一台电脑 / 手机浏览器）打开 `http://192.168.1.228:3000/`，能看到登录页就通了。
+   打不开就是防火墙：管理员 PowerShell 执行一次即可：
+
+   ```powershell
+   netsh advfirewall firewall add rule name="Infinite-Canvas 3000" dir=in action=allow protocol=TCP localport=3000
    ```
 
-3. **拿接入信息**（登录一次，换出令牌并打印可直接粘贴的配置）：
+3. 生成接入配置 —— 在**装项目这台机器**上跑（需要管理员账号，脚本会登录一次并顺手打开远程开关）：
 
-   ```bash
-   ./python/python.exe tools/canvas_mcp_setup.py --remote https://canvas.example.com
+   ```powershell
+   .\python\python.exe tools\canvas_mcp_setup.py --remote http://192.168.1.228:3000
    ```
 
-4. **粘进在线 agent 的 MCP 配置**（豆包 / 扣子 / Claude / Cursor 通用）：
+   它会打印一段 `mcpServers` JSON，里面已经带好 `url` 和 `Authorization: Bearer <令牌>`。
+
+4. 把这段 JSON 粘进 agent 的 MCP 配置（注意是 **HTTP 传输**，不是 stdio）；
+   Claude Code 也可以一条命令：
+
+   ```bash
+   claude mcp add --transport http infinite-canvas http://192.168.1.228:3000/api/mcp --header "Authorization: Bearer <令牌>"
+   ```
+
+5. 验证：访问 `http://192.168.1.228:3000/api/mcp/info`，回 `"enabled": true` 就说明开通了；再让 agent「列出画布」。
+
+#### B. 公网（云端 agent 用）
+
+**不要**把 `http://` 的 3000 端口裸暴露到公网：令牌明文过网，家宽一般也没有固定 IP。三条路任选：
+
+| 方式 | 适合 | 怎么弄 |
+|---|---|---|
+| Cloudflare Tunnel | 没域名、不想开端口（推荐） | `cloudflared tunnel --url http://127.0.0.1:3000`，得到 `https://xxx.trycloudflare.com` |
+| Caddy 反代 | 有域名 + 云服务器 | `canvas.example.com { reverse_proxy 127.0.0.1:3000 }`，证书自动签 |
+| 路由器端口映射 | 有公网 IP 的老手 | 不推荐，证书和安全都得自己扛 |
+
+拿到 `https://你的地址` 之后：
+
+1. 生成配置（管理员账号会自动打开远程开关；非管理员会提示去找管理员）：
+
+   ```powershell
+   .\python\python.exe tools\canvas_mcp_setup.py --remote https://your-domain
+   ```
+
+2. 贴到云端 agent 的 MCP 配置里：
 
    ```json
    { "mcpServers": { "infinite-canvas": {
      "type": "http",
-     "url": "https://canvas.example.com/api/mcp",
-     "headers": { "Authorization": "Bearer <会话令牌>" } } } }
+     "url": "https://your-domain/api/mcp",
+     "headers": { "Authorization": "Bearer <令牌>" } } } }
    ```
 
-   只允许填 URL 的平台可用 `https://canvas.example.com/api/mcp?token=<会话令牌>`（会进访问日志，尽量用请求头）。
+   只允许填 URL 的平台（豆包、扣子常见）改用 `https://your-domain/api/mcp?token=<令牌>` —— 令牌会进访问日志，能用请求头就别用它。
 
-- 传输：MCP Streamable HTTP（`POST /api/mcp`，单条或批量 JSON-RPC）；`GET /api/mcp/info` 公开返回是否启用。
-- 令牌就是登录会话（30 天），过期重跑第 3 步；随时 `PUT /api/mcp/settings {"remote_enabled": false}` 关掉。
-- 在线 agent 出图是异步的：让它传 `wait_seconds=0` 拿 `task_id`，再调 `open_canvas` 把结果页推给你看。
+3. 验证：`curl https://your-domain/api/mcp/info` 回 `"enabled": true`。
 
-#### 局域网（同一 Wi-Fi / 办公室，最省事）
+#### 开关、令牌与关闭
 
-不用 HTTPS、不用反代，把「公网地址」换成内网 IP 即可（服务本来就监听 `0.0.0.0`）：
+- 开关存在 `data/mcp_settings.json` 的 `remote_enabled`，**默认关闭**，只有管理员能改。
+  手动关闭（Windows PowerShell）：
 
-```bash
-./python/python.exe tools/canvas_mcp_setup.py --remote http://192.168.1.228:3000
-```
+  ```powershell
+  $t = (Invoke-RestMethod -Method Post http://127.0.0.1:3000/api/auth/login -ContentType 'application/json' -Body '{"name":"用户名","password":"密码"}').token
+  Invoke-RestMethod -Method Put http://127.0.0.1:3000/api/mcp/settings -Headers @{Authorization="Bearer $t"} -ContentType 'application/json' -Body '{"remote_enabled":false}'
+  ```
 
-```json
-{ "mcpServers": { "infinite-canvas": {
-  "type": "http",
-  "url": "http://192.168.1.228:3000/api/mcp",
-  "headers": { "Authorization": "Bearer <会话令牌>" } } } }
-```
+- 令牌就是登录会话，30 天有效；过期重跑一次上面的 `--remote` 命令就能换新。
+- 只在同一台电脑用，就永远别开 `remote_enabled`；局域网用完记得关（同网段抓包能拿到令牌 = 该账号全部画布与积分）。
+- 云端 agent 出图是异步的：让它传 `wait_seconds=0` 拿 `task_id`，再调 `open_canvas` 把结果页推给你看。
 
-| 谁在用 | 填什么地址 |
+#### 排错
+
+| 现象 | 原因 |
 |---|---|
-| 同一网络里的 agent（另一台电脑的 Claude Code / Codex / DSH、手机上的 agent） | `http://<内网IP>:3000/api/mcp` ✅ |
-| 豆包网页版 / 扣子 / 网页版 Claude（跑在云上） | 必须是公网 HTTPS 地址 —— 内网 IP 它们**永远连不到** |
-
-- 内网 IP 用 `ipconfig` 看（有线/Wi-Fi 那条 `IPv4 地址`），别填 `127.0.0.1`（只在本机有效）。
-- 首次从别的设备连会弹 Windows 防火墙，点「允许」；没弹又连不上就补一条入站规则：
-  `netsh advfirewall firewall add rule name="Infinite-Canvas 3000" dir=in action=allow protocol=TCP localport=3000`
-- 内网是明文 HTTP：同网段抓包能拿到令牌（= 该账号全部画布与积分）。自家 / 小办公室可接受，公共 Wi-Fi 不要用；不用时把 `remote_enabled` 关掉。
+| `GET /api/mcp/info` 回 `"enabled": false` | 开关没开，或刚才登录的不是管理员 |
+| 401 / 「未授权」 | 令牌过期，或请求头漏了 `Bearer ` 前缀 |
+| 别的设备打不开 3000 | 防火墙没放行，或地址填成了 `127.0.0.1` |
+| 云端 agent 连不上 | 地址不是公网 HTTPS，或 Tunnel 已关闭 |
+| 能连上但出图没反应 | 服务端 API 通道没配 → 回网页「API 设置」里测速 |
 
 ## 自动更新
 版本号是三段式，从 `1.1.1` 起算，末段满 10 自动进位（`1.1.9` → `1.2.0`、`1.9.9` → `2.0`、`9.9` → `10`）。
