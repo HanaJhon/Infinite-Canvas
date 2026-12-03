@@ -43,7 +43,50 @@ Windows 用户也可直接双击根目录的 **`Lochou启动器.exe`**：图形�
 3. 在 agent 的配置里登记这个翻译器（一条命令 + 一个参数），agent 就多出 9 个画布工具。
 
 所以只有三步：**启动服务 → 跑一次引导 → 把两条路径填进 agent**。
+
+> **只想快点接上？** 服务起来后跑一条命令 `canvas_mcp_setup.py --install`，它会把账号、API 通道、agent 配置一次办完，
+> 连下面的手动步骤都不用看 —— 见「一条命令接入（推荐）」。
+
 Windows 与 macOS 的唯一区别是「python 从哪来」：Windows 用仓库自带的 `python\python.exe`，macOS 用系统 `python3`。
+
+### 一条命令接入（推荐）
+
+服务已经在跑（第 0 步）的前提下，在项目根目录执行：
+
+```bash
+# Windows
+.\python\python.exe tools\canvas_mcp_setup.py --install
+
+# macOS
+python3 tools/canvas_mcp_setup.py --install
+```
+
+它一次做完四件事：
+
+1. 问三组必填项（本站地址 / 用户名+密码 / API Key+Base URL），协议默认 OpenAI 通用网关不追问；
+2. 把结果写进 `data/mcp_agent_config.json`（本机、已进 `.gitignore`）；
+3. **把 MCP 配置自动写进本机已装的 agent**：Claude Code（当前目录 `.mcp.json`）、Cursor（`.cursor/mcp.json`）、
+   Codex CLI（`~/.codex/config.toml`）、Gemini CLI（`~/.gemini/settings.json`）；其它 agent（DSH / Cline / Windsurf / Copilot）会打印一段可直接粘贴的 JSON；
+4. 提示你重启 agent（重启后能看到 9 个画布工具）。
+
+**已经配过一次**的机器，重跑同一条命令 = 只补写 agent 配置，不再问账号密码（要重配设 `IC_MCP_FORCE=1`）。
+
+**不想手动敲键盘**（也方便让 agent 自己跑），全部用环境变量给：
+
+```bash
+set IC_MCP_BASE_URL=http://127.0.0.1:3000
+set IC_MCP_USER=你的用户名
+set IC_MCP_PASSWORD=你的密码
+set IC_MCP_KEY=sk-xxxx
+set IC_MCP_API_BASE=https://你的网关地址/v1
+set IC_MCP_MODE=2
+.\python\python.exe tools\canvas_mcp_setup.py --install
+```
+
+其它可选：`IC_MCP_PROTOCOL=gemini`（改 Gemini 官方协议）、`IC_MCP_PROVIDER_NAME=通道显示名`、`IC_MCP_FORCE=1`（忽略已有配置重跑）。
+不设环境变量时会正常交互提问；管道里没有输入也不会卡住，会走默认值或直接报错说明缺什么。
+
+### 手动方式（不想让脚本改你的配置文件，就看下面 0–4 步）
 
 ### 第 0 步：启动无限画布（窗口要一直开着）
 

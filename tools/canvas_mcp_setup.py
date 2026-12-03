@@ -36,15 +36,27 @@ CONFIG_PATH = os.path.join(ROOT, "data", "mcp_agent_config.json")
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def _ask(prompt: str, default: str = "") -> str:
+def _ask(prompt: str, default: str = "", env: str = "") -> str:
+    """读一行输入；有同名环境变量就直接用，非交互（管道/agent）时回落到默认值。"""
+    if env and os.environ.get(env):
+        return os.environ[env].strip()
     suffix = f" [{default}]" if default else ""
-    raw = input(f"{prompt}{suffix}: ").strip()
+    try:
+        raw = input(f"{prompt}{suffix}: ").strip()
+    except EOFError:
+        return default
     return raw or default
 
 
-def _ask_required(prompt: str) -> str:
+def _ask_required(prompt: str, env: str = "") -> str:
+    """必填项；非交互模式下没有输入就明确报错，别卡住。"""
+    if env and os.environ.get(env):
+        return os.environ[env].strip()
     while True:
-        value = input(f"{prompt}: ").strip()
+        try:
+            value = input(f"{prompt}: ").strip()
+        except EOFError:
+            sys.exit("[错误] " + prompt + " 没有输入；非交互模式请改用环境变量（见 README 第 2 步）")
         if value:
             return value
         print("  必填，不能为空。")
@@ -78,8 +90,8 @@ def _http(base_url: str, method: str, path: str, body=None, token: str = "") -> 
 
 def _register(base_url: str) -> tuple[str, str, str]:
     print("\n—— 注册账号 ——")
-    name = _ask_required("用户名")
-    password = _ask_required("密码")
+    name = _ask_required("用户名", env="IC_MCP_USER")
+    password = _ask_required("密码", env="IC_MCP_PASSWORD")
     data = _http(base_url, "POST", "/api/auth/register", {"name": name, "password": password})
     token = str(data.get("token") or "")
     if not token:
@@ -91,8 +103,8 @@ def _register(base_url: str) -> tuple[str, str, str]:
 
 def _login(base_url: str) -> tuple[str, str, str]:
     print("\n—— 登录已有账号 ——")
-    name = _ask_required("用户名")
-    password = _ask_required("密码")
+    name = _ask_required("用户名", env="IC_MCP_USER")
+    password = _ask_required("密码", env="IC_MCP_PASSWORD")
     data = _http(base_url, "POST", "/api/auth/login", {"name": name, "password": password})
     token = str(data.get("token") or "")
     if not token:
@@ -103,8 +115,8 @@ def _login(base_url: str) -> tuple[str, str, str]:
 
 def _configure_provider(base_url: str, token: str, protocol: str = "openai") -> dict:
     print("\n—— 配置 API 通道（出图/问答都靠它）——")
-    api_key = _ask_required("API Key")
-    base = _ask_required("Base URL")
+    api_key = _ask_required("API Key", env="IC_MCP_KEY")
+    base = _ask_required("Base URL", env="IC_MCP_API_BASE")
 
     # 协议默认 openai 通用网关，不额外追问；需要 Gemini 官方协议请给 --gemini 或设 IC_MCP_PROTOCOL=gemini
     if protocol == "gemini":
@@ -112,7 +124,7 @@ def _configure_provider(base_url: str, token: str, protocol: str = "openai") -> 
     else:
         print("  协议：openai 通用网关（默认；如需 Gemini 官方，重跑时加 --gemini）")
 
-    name = _ask("通道显示名", "Gemini 官方" if protocol == "gemini" else "Agent 网关")
+    name = _ask("通道显示名", "Gemini 官方" if protocol == "gemini" else "Agent 网关", env="IC_MCP_PROVIDER_NAME")
     provider_id = "agent_gemini" if protocol == "gemini" else "agent_openai"
 
     # 读现有通道（公开列表不含密钥），就地更新/追加，再整份 PUT 回（保留下游已有通道的密钥）
@@ -187,20 +199,106 @@ def _print_remote_config(base_url: str, token: str) -> None:
     print("  只支持填 URL 的平台可用：<地址>?token=<令牌>（会进访问日志，尽量用请求头）。")
 
 
+import io
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _stdio_entry() -> dict:
+    """agent 配置里那段 command + args（用当前解释器，避免系统没装 python）。"""
+    return {
+        "command": sys.executable,
+        "args": [os.path.join(PROJECT_ROOT, "tools", "canvas_mcp.py")],
+    }
+
+
+def _merge_json_server(path: str, entry: dict) -> str:
+    """把 mcpServers.infinite-canvas 合并进 json 配置，返回结果说明。"""
+    data = {}
+    if os.path.exists(path):
+        try:
+            with io.open(path, "r", encoding="utf-8") as fh:
+                text = fh.read().strip()
+            data = json.loads(text) if text else {}
+            if not isinstance(data, dict):
+                return "跳过（不是 JSON 对象）"
+        except (ValueError, OSError, UnicodeDecodeError):
+            return "跳过（已有文件不是合法 JSON，没敢改）"
+    data.setdefault("mcpServers", {})["infinite-canvas"] = entry
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    return "已写入"
+
+
+def _append_codex_toml(path: str, entry: dict) -> str:
+    """Codex CLI 的 ~/.codex/config.toml（没有就建，已有同名段就不动）。"""
+    text = ""
+    if os.path.exists(path):
+        with io.open(path, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        if "[mcp_servers.infinite-canvas]" in text:
+            return "已存在，没动"
+    block = (
+        "\n[mcp_servers.infinite-canvas]\n"
+        f'command = {json.dumps(entry["command"], ensure_ascii=False)}\n'
+        f'args = [{json.dumps(entry["args"][0], ensure_ascii=False)}]\n'
+    )
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with io.open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(block)
+    return "已追加"
+
+
+def _install_agent_configs() -> None:
+    """把 stdio 配置写进本机能找到的 agent，别让人手动抄 JSON。"""
+    entry = _stdio_entry()
+    home = os.path.expanduser("~")
+    cwd = os.getcwd()
+    targets = [
+        ("Claude Code", os.path.join(cwd, ".mcp.json"), "json", True),
+        ("Cursor", os.path.join(cwd, ".cursor", "mcp.json"), "json", True),
+        ("Codex CLI", os.path.join(home, ".codex", "config.toml"), "toml", os.path.isdir(os.path.join(home, ".codex"))),
+        ("Gemini CLI", os.path.join(home, ".gemini", "settings.json"), "json", os.path.isdir(os.path.join(home, ".gemini"))),
+    ]
+    print("\n════ 自动写入本机 agent 配置 ════")
+    for name, path, kind, enabled in targets:
+        if not enabled:
+            print(f"  {name:<12} 跳过（没检测到）")
+            continue
+        try:
+            result = _append_codex_toml(path, entry) if kind == "toml" else _merge_json_server(path, entry)
+        except OSError as exc:
+            result = f"失败：{exc}"
+        print(f"  {name:<12} {path} → {result}")
+    cfg = {"mcpServers": {"infinite-canvas": entry}}
+    print("\n  其它 agent（DSH / Cline / Windsurf / Copilot）粘贴这段即可：")
+    print(json.dumps(cfg, ensure_ascii=False, indent=2))
+
+
 def main() -> int:
     try:
         sys.stdout.reconfigure(errors="replace")  # 老版 Windows 控制台是 GBK，别为一个符号崩掉整个引导
     except Exception:
         pass
     print("Infinite-Canvas MCP 首次部署引导\n")
+    if ("--install" in sys.argv and os.path.exists(CONFIG_PATH)
+            and "--remote" not in sys.argv and not os.environ.get("IC_MCP_FORCE")):
+        print("（检测到已有部署配置，这次只写 agent 配置；要重新配账号/通道设 IC_MCP_FORCE=1）")
+        _install_agent_configs()
+        print("\n重启 agent 后就能看到 9 个画布工具。")
+        return 0
     protocol = os.environ.get("IC_MCP_PROTOCOL") or ("gemini" if "--gemini" in sys.argv else "openai")
     if protocol not in ("openai", "gemini"):
         protocol = "openai"
+    install = "--install" in sys.argv
     remote = ""
     if "--remote" in sys.argv:
         i = sys.argv.index("--remote")
         remote = (sys.argv[i + 1] if len(sys.argv) > i + 1 else "").strip()
-    base_url = _ask("主程序地址", remote or os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000").rstrip("/")
+    base_url = _ask("主程序地址", remote or os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000",
+                    env="IC_MCP_BASE_URL").rstrip("/")
 
     # 探活（用公开接口；/api/app-info 需要登录，首次部署时还拿不到）
     try:
@@ -218,7 +316,7 @@ def main() -> int:
     if need_email and not first_time:
         print("  注意：本站要求注册时填写邮箱，本引导只收用户名+密码；")
         print("        这种情况请先到网页 /login.html 注册，回来选 2 登录。")
-    mode = _ask("选择", default_mode)
+    mode = _ask("选择", default_mode, env="IC_MCP_MODE")
     if mode == "2":
         user, token, password = _login(base_url)
     else:
@@ -242,9 +340,15 @@ def main() -> int:
     print(f"  账号：{user}")
     print(f"  通道：{provider['id']}（协议 {provider['protocol']}）→ {provider['base_url']}")
     print(f"  配置已写：{CONFIG_PATH}")
+    if install:
+        _install_agent_configs()
+        print("\n重启 agent 后就能看到 9 个画布工具（Claude Code / Cursor 直接读上面写的文件）。")
+        return 0
+
     print("\n接下来在任意 agent 的 MCP 配置里加一条命令即可接入：")
     print(f"    python tools/canvas_mcp.py")
     print("（agent 会自动读上面的配置，无需再设环境变量。）")
+    print("嫌麻烦就加 --install 重跑一次：脚本会直接写进 Claude Code / Cursor / Codex / Gemini CLI 的配置。")
     return 0
 
 
