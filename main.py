@@ -10,6 +10,7 @@ import urllib.error
 import os
 import re
 import random
+import socket
 import sys
 import subprocess
 import time
@@ -31047,10 +31048,50 @@ def mcp_info(request: Request):
     }
 
 
+def _is_private_ipv4(ip: str) -> bool:
+    parts = ip.split(".")
+    if len(parts) != 4 or not all(p.isdigit() for p in parts):
+        return False
+    a, b = int(parts[0]), int(parts[1])
+    if a == 10 or a == 127:
+        return True
+    if a == 192 and b == 168:
+        return True
+    if a == 172 and 16 <= b <= 31:
+        return True
+    # 100.64/10（运营商级 NAT / 部分组网工具）也算能给对方用
+    return a == 100 and 64 <= b <= 127
+
+
+def _lan_ipv4() -> str:
+    """本机内网 IPv4。先试 UDP connect（不发包），排除代理/组网工具的假地址再枚举网卡。"""
+    candidates = []
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        candidates.append(sock.getsockname()[0])
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    try:
+        candidates.extend(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    for ip in candidates:
+        if _is_private_ipv4(ip):
+            return ip
+    return ""
+
+
 @app.get("/api/mcp/settings")
 def mcp_settings_get(request: Request):
     _current_user_or_401(request)
-    return mcp_settings()
+    data = dict(mcp_settings())
+    # 页面要拼「局域网agent接入地址」，光靠浏览器 origin 拿不到内网 IP
+    data["lan_ip"] = _lan_ipv4()
+    data["port"] = int(getattr(app.state, "port", 3000) or 3000)
+    return data
 
 
 @app.put("/api/mcp/settings")

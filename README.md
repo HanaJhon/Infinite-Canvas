@@ -296,6 +296,7 @@ echo {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}} | .\python\pytho
 
 #### 开关、令牌与关闭
 
+- **不想敲命令就用网页**：登录后进「API 设置」页，拉到底部 **「MCP 接入（局域网 / 云端）」** 卡片，打开开关即可。卡片里直接给三行可复制地址：内网地址（给同网段的电脑 / 手机）、本机地址（给同一台电脑）、令牌本身（平台只认 URL 时用）。关掉开关地址立刻失效。
 - 开关存在 `data/mcp_settings.json` 的 `remote_enabled`，**默认关闭**，只有管理员能改。
   手动关闭（Windows PowerShell）：
 

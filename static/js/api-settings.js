@@ -4088,3 +4088,84 @@ function loadModelCredits(){
 if(document.getElementById('providerList')){
     loadModelCredits();
 }
+
+// ===== MCP 接入（局域网 / 云端 agent）=====
+const mcpAccess = { token: '', lanIp: '', port: 3000, enabled: false };
+
+function mcpFillUrls(){
+    const token = mcpAccess.enabled ? mcpAccess.token : '';
+    const origin = location.origin;
+    const lan = mcpAccess.lanIp ? `http://${mcpAccess.lanIp}:${mcpAccess.port}` : '';
+    const lanInput = document.getElementById('mcpLanUrl');
+    const pubInput = document.getElementById('mcpPublicUrl');
+    const tokInput = document.getElementById('mcpToken');
+    if(lanInput) lanInput.value = (lan && token) ? `${lan}/api/mcp?token=${token}` : '';
+    if(pubInput) pubInput.value = token ? `${origin}/api/mcp?token=${token}` : '';
+    if(tokInput) tokInput.value = token;
+    const hint = document.getElementById('mcpAccessHint');
+    if(hint){
+        if(!mcpAccess.enabled) hint.innerHTML = '开关关闭时这两个地址都不可用。局域网用完记得关（同网段能拿到令牌 = 该账号的全部画布与积分）。';
+        else if(!lan) hint.innerHTML = '没取到内网 IP：别的设备请把地址里的 127.0.0.1 换成本机 IPv4（ipconfig）。';
+        else hint.innerHTML = `云端 agent 请把地址换成公网域名，例如 <code>https://你的隧道域名/api/mcp?token=…</code>；只支持填 URL 的平台直接粘这一串即可。`;
+    }
+}
+
+function loadMcpAccess(){
+    if(!document.getElementById('mcpAccessCard')) return;
+    fetch('/api/mcp/settings', { credentials: 'same-origin' })
+        .then(r => r.json().then(data => {
+            if(!r.ok) throw new Error(data.detail || ('读取失败 ' + r.status));
+            mcpAccess.enabled = !!data.remote_enabled;
+            mcpAccess.lanIp = data.lan_ip || '';
+            mcpAccess.port = data.port || 3000;
+            const box = document.getElementById('mcpRemoteToggle');
+            if(box) box.checked = mcpAccess.enabled;
+        }))
+        .catch(err => { const hint = document.getElementById('mcpAccessHint'); if(hint) hint.textContent = String(err.message || err); })
+        .finally(() => {
+            // 令牌只能从登录态拿：让后端在 info 里回显（未登录返回空）
+            fetch('/api/mcp/info', { credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(data => {
+                    const m = String(data.url_with_token || '').match(/[?&]token=([^&]+)/);
+                    mcpAccess.token = m ? decodeURIComponent(m[1]) : '';
+                    mcpAccess.enabled = mcpAccess.enabled || !!data.enabled;
+                })
+                .catch(() => {})
+                .finally(mcpFillUrls);
+        });
+}
+
+function toggleRemoteMcp(on){
+    fetch('/api/mcp/settings', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ remote_enabled: !!on })
+    }).then(r => r.json().then(data => {
+        if(!r.ok) throw new Error(data.detail || ('保存失败 ' + r.status));
+        mcpAccess.enabled = !!data.remote_enabled;
+        const box = document.getElementById('mcpRemoteToggle');
+        if(box) box.checked = mcpAccess.enabled;
+        if(mcpAccess.enabled) loadMcpAccess(); else mcpFillUrls();
+    })).catch(err => {
+        const box = document.getElementById('mcpRemoteToggle');
+        if(box) box.checked = !on;
+        alert('保存失败：' + String(err.message || err));
+    });
+}
+
+function copyMcpValue(id){
+    const el = document.getElementById(id);
+    const text = el ? el.value : '';
+    if(!text) return;
+    if(navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(text).catch(() => {});
+    } else {
+        el.select(); document.execCommand('copy');
+    }
+}
+
+if(document.getElementById('mcpAccessCard')){
+    loadMcpAccess();
+}
