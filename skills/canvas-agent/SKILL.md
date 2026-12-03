@@ -146,3 +146,6 @@
 4. 远程出图别等：`image_generate` 传 `wait_seconds=0` 拿 `task_id`，让用户去看画布页，稍后再查。
 5. 令牌就是登录会话（30 天）。报「未登录」= 令牌过期或没开远程开关，让用户重跑
    `tools/canvas_mcp_setup.py --remote <站点>`。
+6. **局域网**（同一 Wi-Fi / 办公室）同理，只是地址换成内网 IP：`http://192.168.1.228:3000/api/mcp`，
+   不需要 HTTPS。⚠️ 云端 agent（豆包网页、扣子、网页版 Claude）连不到内网 IP，只能走公网地址；
+   `127.0.0.1` 只对本机有效，给别的设备一定用 `ipconfig` 里的内网 IP。

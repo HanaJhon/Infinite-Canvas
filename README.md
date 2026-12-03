@@ -147,6 +147,31 @@ args = ["D:/工作/无限画布/Infinite-Canvas/tools/canvas_mcp.py"]
 - 令牌就是登录会话（30 天），过期重跑第 3 步；随时 `PUT /api/mcp/settings {"remote_enabled": false}` 关掉。
 - 在线 agent 出图是异步的：让它传 `wait_seconds=0` 拿 `task_id`，再调 `open_canvas` 把结果页推给你看。
 
+#### 局域网（同一 Wi-Fi / 办公室，最省事）
+
+不用 HTTPS、不用反代，把「公网地址」换成内网 IP 即可（服务本来就监听 `0.0.0.0`）：
+
+```bash
+./python/python.exe tools/canvas_mcp_setup.py --remote http://192.168.1.228:3000
+```
+
+```json
+{ "mcpServers": { "infinite-canvas": {
+  "type": "http",
+  "url": "http://192.168.1.228:3000/api/mcp",
+  "headers": { "Authorization": "Bearer <会话令牌>" } } } }
+```
+
+| 谁在用 | 填什么地址 |
+|---|---|
+| 同一网络里的 agent（另一台电脑的 Claude Code / Codex / DSH、手机上的 agent） | `http://<内网IP>:3000/api/mcp` ✅ |
+| 豆包网页版 / 扣子 / 网页版 Claude（跑在云上） | 必须是公网 HTTPS 地址 —— 内网 IP 它们**永远连不到** |
+
+- 内网 IP 用 `ipconfig` 看（有线/Wi-Fi 那条 `IPv4 地址`），别填 `127.0.0.1`（只在本机有效）。
+- 首次从别的设备连会弹 Windows 防火墙，点「允许」；没弹又连不上就补一条入站规则：
+  `netsh advfirewall firewall add rule name="Infinite-Canvas 3000" dir=in action=allow protocol=TCP localport=3000`
+- 内网是明文 HTTP：同网段抓包能拿到令牌（= 该账号全部画布与积分）。自家 / 小办公室可接受，公共 Wi-Fi 不要用；不用时把 `remote_enabled` 关掉。
+
 ## 自动更新
 版本号是三段式，从 `1.1.1` 起算，末段满 10 自动进位（`1.1.9` → `1.2.0`、`1.9.9` → `2.0`、`9.9` → `10`）。
 升版本请用 `python tools/bump_version.py`，**不要手改 `VERSION`**（手写 `1.1.10` 这类非规范式会让更新检测陷入死循环）。

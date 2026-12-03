@@ -163,6 +163,9 @@ def _print_remote_config(base_url: str, token: str) -> None:
         print("      PUT /api/mcp/settings  {\"remote_enabled\": true}")
     print(f"  MCP 地址：{endpoint}")
     print(f"  认证头：Authorization: Bearer {token}")
+    if "127.0.0.1" in endpoint or "localhost" in endpoint:
+        print("  注意：这是本机地址，只对这台机器有效。要让同网络的电脑/手机接入，")
+        print("     把地址换成内网 IP（ipconfig 里的 IPv4），例如 http://192.168.1.228:3000")
     print("\n  豆包 / 扣子 / Claude / Cursor 直接粘贴：")
     print(json.dumps(cfg, ensure_ascii=False, indent=2))
     print("\n  令牌 30 天有效，过期重跑一次本命令即可。")
