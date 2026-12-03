@@ -26573,8 +26573,14 @@ function applyAgentCanvasOps(ops){
         if(action === 'create_node'){
             const type = String(op.type || 'image').trim().toLowerCase();
             const p = resolveOpPosition(op);
+            // 空白提示词节点没有意义：Agent 的 create_node 里 text 是「可选」字段，
+            // 模型经常只给 title 不给 text，于是画布上留下一排空 Prompt 节点（老板 2026-12-03 报障）。
+            // 没文本就不建，其它节点类型不受影响。
+            const _isPromptOp = type.includes('prompt');
+            const _promptText = _isPromptOp ? String(op.text || op.prompt || '').trim() : '';
+            if(_isPromptOp && !_promptText) return;
             let created = null;
-            if(type.includes('prompt')) created = createPromptNode(p.x - 158, p.y - 97, {skipUndo:true});
+            if(_isPromptOp) created = createPromptNode(p.x - 158, p.y - 97, {skipUndo:true});
             else if(type.includes('loop')) created = createLoopNode(p.x - 135, p.y - 95, {skipUndo:true});
             else if(type.includes('minimax')) created = createMinimaxNode(p.x - 520, p.y - 320, {skipUndo:true});
             else if(type.includes('hy3d')) created = createHy3dNode(p.x - 260, p.y - 230, {skipUndo:true});
@@ -26584,7 +26590,7 @@ function applyAgentCanvasOps(ops){
 
             if(created){
                 if(op.title && typeof op.title === 'string') created.title = op.title;
-                if(op.text && typeof op.text === 'string' && created.type === 'smart-prompt') created.text = op.text;
+                if(_promptText && created.type === 'smart-prompt') created.text = _promptText;
                 appliedCount++;
             }
         } else if(action === 'create_file_node' || action === 'attach_file' || action === 'create_attachment_node' || action === 'create_document_node'){
@@ -28523,11 +28529,13 @@ B. 主体更换（use_last_outputs必须为true）：
 当用户要求在当前画布中创建、修改、连接或删除节点时，必须在返回的 JSON 中包含 "canvas_ops" 数组，严禁调用本机文件或命令行工具（如 run_shell / list_dir / rg）去搜索项目画布文件！
 格式示例：
 "canvas_ops": [
-  {"op":"create_node", "type":"image|prompt|loop|minimax|3d|group", "title":"标题", "text":"提示词文本(可选)", "position":"center|left|right|[x,y]"},
+  {"op":"create_node", "type":"image|prompt|loop|minimax|3d|group", "title":"标题", "text":"提示词文本(prompt 节点必填)", "position":"center|left|right|[x,y]"},
   {"op":"connect", "from":"from_node_id_or_title", "to":"to_node_id_or_title", "kind":"input"},
   {"op":"update_node", "id":"node_id_or_title", "title":"新标题", "text":"新文本"},
   {"op":"remove_node", "id":"node_id_or_title"}
 ]
+硬规则：type 为 prompt 的 create_node 必须带非空 text，否则这次创建会被前端整条忽略（空白提示词节点没有任何用途）；
+用户只说要「生成一张图/文生图」时，不要顺手建提示词节点——图片节点的提示词请放进 generations[].prompt。
 ${AGENT_FILES_INSTRUCTION}`;
 // OFF模式系统提示词：快速执行器（理解意图但不改写prompt）
 const AGENT_OFF_MODE_INSTRUCTION = `你是一个图像生成 Agent 的意图决策器。分析用户输入+上下文，决定下一步行动。仅返回原始 JSON，不要 markdown。
