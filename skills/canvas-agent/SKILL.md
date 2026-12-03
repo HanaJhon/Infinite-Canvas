@@ -112,6 +112,10 @@
 - `remove_node` 是**硬删除**（画布没有回收站），执行前若不确定，先问用户确认是哪一个。
 - 🚨 **不要用 `run_shell` / `list_dir` / `rg` 去翻画布 JSON 文件**找节点 ——
   画布状态由前端持有，翻文件既慢又不准。一切靠 `canvas_ops`。
+- 🚨 **图片节点不要写死 `w` / `h`**：写了就当成固定框，`.node-img` 是 `object-fit:cover` ⇒
+  宽图被裁成方图（`singleImageLayout()`，`static/js/smart-canvas.js:2609`）。
+  图片节点只写 `images:[{url, name, kind:'image', natural_w, natural_h}]`，
+  让前端按原图比例在 260×220 里等比缩放。
 
 ## 八、行为约束
 
