@@ -135,3 +135,14 @@
 - `open_canvas`（无参，或传 `canvas_id`）手动打开画布页，同样是 `mcp=1` 模式。
 - `mcp=1` 的画布页会**自动隐藏小抽AI 面板与右下角入口**（`.is-mcp` 类），只留画布本身，专注看结果。
 - 首次部署的交互式引导见 `tools/canvas_mcp_setup.py`（注册账号 + 配 API 通道，结果写 `data/mcp_agent_config.json`，MCP 自动读取，agent 配置里不用再写账号密码）。
+
+### 公网 / 远程站点（在线 agent）
+
+本地 stdio 连不上时（豆包、扣子这类云端 agent，或你不在站点所在机器），走远程 MCP：
+
+1. `GET <站点>/api/mcp/info` 看 `enabled`；为 `false` 说明管理员没开（默认关）。
+2. 用户给出「站点地址 + 会话令牌」时，MCP 配置写成 `{"type":"http","url":"<站点>/api/mcp","headers":{"Authorization":"Bearer <令牌>"}}`。
+3. 工具集与本地版完全一致（同一份 `canvas_mcp.py` 在服务端回环执行），不必换提示词。
+4. 远程出图别等：`image_generate` 传 `wait_seconds=0` 拿 `task_id`，让用户去看画布页，稍后再查。
+5. 令牌就是登录会话（30 天）。报「未登录」= 令牌过期或没开远程开关，让用户重跑
+   `tools/canvas_mcp_setup.py --remote <站点>`。
