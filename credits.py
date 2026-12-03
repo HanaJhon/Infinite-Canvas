@@ -417,7 +417,14 @@ class CreditsStore:
             if any(str(k).endswith("::" + model) for k in models):
                 return None
         entry = models.get(model)
-        return entry if isinstance(entry, dict) else None
+        if isinstance(entry, dict):
+            return entry
+        # 只给了模型名（agent / MCP 拿到的是 ep_xxx 通道 id，通常不填 provider）：
+        # 同一模型的所有通道单价一致 → 当唯一价用；不一致就别猜，交给 estimate() 报候选。
+        hits = [v for k, v in models.items() if str(k).endswith("::" + model) and isinstance(v, dict)]
+        if hits and all(h == hits[0] for h in hits):
+            return hits[0]
+        return None
 
     def estimate(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """按模型单价估算积分。没配置该模型时 configured=False（前端不显示徽标）。"""
@@ -430,7 +437,14 @@ class CreditsStore:
             head, _, tail = model.partition("::")
             entry = self._pricing_entry(settings["models"], head, tail)
         if not isinstance(entry, dict):
-            return {"configured": False, "credits": 0, "kind": "", "model": model, "provider": provider}
+            out = {"configured": False, "credits": 0, "kind": "", "model": model, "provider": provider}
+            if not provider:
+                heads = sorted({str(k).split("::")[0] for k in settings["models"]
+                                if str(k).endswith("::" + model)})
+                if heads:
+                    out["candidates"] = heads
+                    out["hint"] = "该模型在多个通道单价不同，请带上 provider"
+            return out
 
         kind = str(payload.get("kind") or entry.get("kind") or "").strip().lower()
         credits = 0.0

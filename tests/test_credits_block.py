@@ -92,6 +92,18 @@ def main():
         assert C.default_settings()["enforce_balance"] is True
         assert C.normalize_settings({})["enforce_balance"] is True
 
+        # 6b) agent / MCP 只知道模型名（不知道 ep_xxx 通道 id）也要能估出价；
+        #     多通道不同价时不许瞎猜，返回候选让调用方补 provider。
+        store, _ = make_store(os.path.join(tmp, "f"), 10,
+                              {"ep_1::nano-banana-pro": {"kind": "image", "per_image": 0.18}})
+        est = store.estimate({"model": "nano-banana-pro", "kind": "image", "count": 1})
+        assert est["configured"] and est["credits"] == 0.18, est
+        store, _ = make_store(os.path.join(tmp, "g"), 10,
+                              {"ep_1::x": {"kind": "image", "per_image": 0.18},
+                               "ep_2::x": {"kind": "image", "per_image": 0.3}})
+        est = store.estimate({"model": "x", "kind": "image", "count": 1})
+        assert not est["configured"] and est["candidates"] == ["ep_1", "ep_2"], est
+
         main_py = open(os.path.join(ROOT, "main.py"), encoding="utf-8").read()
         assert 'if _charge.get("blocked"):' in main_py
         assert 'status_code=402' in main_py
