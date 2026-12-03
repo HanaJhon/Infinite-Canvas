@@ -1,38 +1,42 @@
 {
-  "version": "1.4.3",
-  "updated_at": 1795689914,
+  "version": "1.4.4",
+  "updated_at": 1796284121,
   "items": [
     {
       "type": "feat",
-      "text": "在线生图：尺寸选择改成画布同款三页签（自动 / 系统参数 / 自定义），比例改图形点选"
+      "text": "新增 MCP 接入，Codex / Claude Code / Cursor / Windsurf / Cline / DSH 等 agent 可直接调用画布能力（列画布、读节点、改画布、出图、出视频、查积分）"
     },
     {
       "type": "feat",
-      "text": "在线生图：尺寸按模型走官方表，gpt-image / nano-banana / gemini 各用自己那套分辨率"
+      "text": "首次部署交互式引导：一条命令完成注册登录 + 配置 API 通道，只问用户名密码和 Key / Base URL，协议默认 OpenAI 通用网关"
     },
     {
       "type": "feat",
-      "text": "在线生图：自动档可跟随参考图尺寸，比例自动吸附到官方档位"
+      "text": "agent 出图后自动打开画布页便于协同；新增 open_canvas 工具可跳到指定画布"
     },
     {
       "type": "feat",
-      "text": "在线生图：自定义比例改「原图」——一键按参考图比例输出，1K/2K/4K 仍可选"
+      "text": "新增远程 MCP：公网 / 局域网在线 agent 通过 Bearer 令牌接入（管理员开关，默认关闭）"
     },
     {
       "type": "feat",
-      "text": "在线生图：nano-banana-2 系（含 gemini-nano-banana-2.1）补充 1:4 / 4:1 / 1:8 / 8:1 极端比例"
-    },
-    {
-      "type": "feat",
-      "text": "启动器：新增 Gemini 原生协议（v1beta · generateContent）通道，修好 gemini 测速与拉取模型"
+      "text": "MCP 画布页自动隐藏小抽AI 面板与悬浮入口"
     },
     {
       "type": "fix",
-      "text": "在线生图：gemini 协议重新显示「质量」；单档位模型的 2K/4K 置灰并给出说明"
+      "text": "画布 Agent 不再创建空白提示词节点"
     },
     {
-      "type": "style",
-      "text": "在线生图：厂商/模型/尺寸/质量/张数统一成模块化按钮，竖屏分辨率横排、横屏质量与数量并排"
+      "type": "fix",
+      "text": "图片节点按原图比例自适应，不再被裁成方图"
+    },
+    {
+      "type": "fix",
+      "text": "修复 MCP 估费：视频不再算成 0 积分，工具参数改为扁平写法"
+    },
+    {
+      "type": "feat",
+      "text": "MCP 调用自动留账本（data/mcp_runs/），产物默认保留"
     }
   ]
 }
