@@ -110,6 +110,43 @@ args = ["D:/工作/无限画布/Infinite-Canvas/tools/canvas_mcp.py"]
 
 需要把外部 CLI 当执行器反向调度（画布/小抽AI 里直接跑 `codex exec`、`claude -p`）时，用适配层 `agent_layer/`：`A.available()` 列出已安装的 agent，`A.resolve("claude").run(TurnRequest(...))` 拿到统一事件流。设计见 [docs/agent-adapter-design.md](docs/agent-adapter-design.md)。
 
+### 5. 远程接入（公网 / 局域网，给豆包、扣子这类在线 agent）
+
+本地 stdio 版只适合装在你电脑上的 agent。**豆包、扣子、网页版 Claude** 这类跑在云端的 agent 拿不到
+你的本地进程，走 HTTP：
+
+1. **把站点暴露出去**：反代到 HTTPS（Caddy / Nginx / Cloudflare Tunnel 都行）。
+   ⚠️ 不要用裸露的 `http://` 公网地址 —— 令牌会明文过网。
+2. **管理员打开开关**（默认关闭）：
+
+   ```bash
+   curl -X PUT https://canvas.example.com/api/mcp/settings \
+        -H  "Content-Type: application/json" \
+        -H  "Cookie: ic_session=<你的会话令牌>" \
+        -d  '{"remote_enabled": true}'
+   ```
+
+3. **拿接入信息**（登录一次，换出令牌并打印可直接粘贴的配置）：
+
+   ```bash
+   ./python/python.exe tools/canvas_mcp_setup.py --remote https://canvas.example.com
+   ```
+
+4. **粘进在线 agent 的 MCP 配置**（豆包 / 扣子 / Claude / Cursor 通用）：
+
+   ```json
+   { "mcpServers": { "infinite-canvas": {
+     "type": "http",
+     "url": "https://canvas.example.com/api/mcp",
+     "headers": { "Authorization": "Bearer <会话令牌>" } } } }
+   ```
+
+   只允许填 URL 的平台可用 `https://canvas.example.com/api/mcp?token=<会话令牌>`（会进访问日志，尽量用请求头）。
+
+- 传输：MCP Streamable HTTP（`POST /api/mcp`，单条或批量 JSON-RPC）；`GET /api/mcp/info` 公开返回是否启用。
+- 令牌就是登录会话（30 天），过期重跑第 3 步；随时 `PUT /api/mcp/settings {"remote_enabled": false}` 关掉。
+- 在线 agent 出图是异步的：让它传 `wait_seconds=0` 拿 `task_id`，再调 `open_canvas` 把结果页推给你看。
+
 ## 自动更新
 版本号是三段式，从 `1.1.1` 起算，末段满 10 自动进位（`1.1.9` → `1.2.0`、`1.9.9` → `2.0`、`9.9` → `10`）。
 升版本请用 `python tools/bump_version.py`，**不要手改 `VERSION`**（手写 `1.1.10` 这类非规范式会让更新检测陷入死循环）。

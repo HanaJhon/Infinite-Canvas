@@ -138,12 +138,47 @@ def _configure_provider(base_url: str, token: str, protocol: str = "openai") -> 
     return {"id": provider_id, "name": name, "base_url": base, "protocol": protocol, "api_key": api_key}
 
 
+def _print_remote_config(base_url: str, token: str) -> None:
+    """在线 agent（豆包 / 扣子 / Claude / Cursor）用的远程 MCP 接入信息。"""
+    info = {}
+    try:
+        info = _http(base_url, "GET", "/api/mcp/info")
+    except RuntimeError:
+        pass
+    endpoint = str(info.get("url") or (base_url.rstrip("/") + "/api/mcp"))
+    cfg = {
+        "mcpServers": {
+            "infinite-canvas": {
+                "type": "http",
+                "url": endpoint,
+                "headers": {"Authorization": f"Bearer {token}"},
+            }
+        }
+    }
+    print("\n════ 在线 agent（远程 MCP）接入信息 ════")
+    if not info:
+        print("  ⚠️ 读不到 /api/mcp/info，主程序可能不是新版（< 1.4.4）")
+    elif not info.get("enabled"):
+        print("  ⚠️ 本站还没打开远程 MCP。管理员打开后重跑本命令：")
+        print("      PUT /api/mcp/settings  {\"remote_enabled\": true}")
+    print(f"  MCP 地址：{endpoint}")
+    print(f"  认证头：Authorization: Bearer {token}")
+    print("\n  豆包 / 扣子 / Claude / Cursor 直接粘贴：")
+    print(json.dumps(cfg, ensure_ascii=False, indent=2))
+    print("\n  令牌 30 天有效，过期重跑一次本命令即可。")
+    print("  只支持填 URL 的平台可用：<地址>?token=<令牌>（会进访问日志，尽量用请求头）。")
+
+
 def main() -> int:
     print("Infinite-Canvas MCP 首次部署引导\n")
     protocol = os.environ.get("IC_MCP_PROTOCOL") or ("gemini" if "--gemini" in sys.argv else "openai")
     if protocol not in ("openai", "gemini"):
         protocol = "openai"
-    base_url = _ask("主程序地址", os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000").rstrip("/")
+    remote = ""
+    if "--remote" in sys.argv:
+        i = sys.argv.index("--remote")
+        remote = (sys.argv[i + 1] if len(sys.argv) > i + 1 else "").strip()
+    base_url = _ask("主程序地址", remote or os.environ.get("IC_BASE_URL") or "http://127.0.0.1:3000").rstrip("/")
 
     # 探活（用公开接口；/api/app-info 需要登录，首次部署时还拿不到）
     try:
@@ -166,6 +201,13 @@ def main() -> int:
         user, token, password = _login(base_url)
     else:
         user, token, password = _register(base_url)
+
+    if remote:
+        # 远程站点：API 通道由它的管理员配好，这里只输出在线 agent 的接入信息
+        print("\n════ 远程接入 ════")
+        print(f"  账号：{user}")
+        _print_remote_config(base_url, token)
+        return 0
 
     provider = _configure_provider(base_url, token, protocol)
 

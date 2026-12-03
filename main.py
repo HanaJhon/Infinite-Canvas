@@ -95,7 +95,9 @@ _AUTH_OPEN_PREFIXES = (
     "/static/",
     "/favicon",
 )
-_AUTH_OPEN_EXACT = {"/login.html", "/login"}
+#: `/api/mcp` 自己校验 `Authorization: Bearer`（远程 agent 没有浏览器 cookie），
+#: `/api/mcp/info` 是公开发现接口；开关由 `data/mcp_settings.json` 的 remote_enabled 决定。
+_AUTH_OPEN_EXACT = {"/login.html", "/login", "/api/mcp", "/api/mcp/info"}
 
 #: 这些前缀是"媒体文件"而不是页面：未登录时返回 401，**不能** 302 到登录页
 #: （把登录页 HTML 当图片喂给 `<img>` 只会得到一个坏图标，还误导排查）。
@@ -158,6 +160,7 @@ _ADMIN_ONLY_WRITES_EXACT = {
     ("PUT", "/api/credits/settings"),         # 积分规则 / 模型单价 / 充值套餐（全站）
     ("POST", "/api/credits/payments/upload"), # 上传收款二维码
     ("POST", "/api/credits/mail/test"),       # 发信服务器测试邮件（带 SMTP 密码）
+    ("PUT", "/api/mcp/settings"),             # 远程 MCP 开关（对公网开放画布写权限）
 }
 
 #: 站点级写操作的**前缀**（方法, 前缀）—— 带 id 的路径用这个。
@@ -2019,7 +2022,11 @@ def _set_session_cookie(response, token: str) -> None:
 
 
 def _session_token(request: Request) -> str:
-    """会话令牌：浏览器走 cookie；浏览器扩展/脚本跨站带不上 Lax cookie，改走 X-IC-Session 头。"""
+    """会话令牌：浏览器走 cookie；浏览器扩展/脚本跨站带不上 Lax cookie，改走 X-IC-Session 头；
+    远程 MCP 与命令行脚本用 `Authorization: Bearer <令牌>`（同一令牌，三种递法等价）。"""
+    auth = (request.headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
     return (request.cookies.get(_auth.SESSION_COOKIE, "")
             or request.headers.get("x-ic-session", "").strip())
 
@@ -30937,6 +30944,154 @@ async def hy3d_quota(refresh: int = 0):
                 pass
 
 
+# ---------------------------------------------------------------- 远程 MCP 接入（2026-12-03）
+# 公网 / 局域网部署时，豆包、扣子这类在线 agent 拿不到本地 stdio，只能走 HTTP：
+# 给它们「站点地址 + 会话令牌」即可。
+#
+# 传输 = MCP Streamable HTTP：`POST /api/mcp` 收一条（或一批）JSON-RPC 消息，同步回结果。
+# 实现在这里起一个 tools/canvas_mcp.py 子进程复用同一套工具代码（不改 stdio 协议），
+# 让它带着该令牌身份走 127.0.0.1 回环调本进程已有的 REST 接口。
+# ponytail: 每请求起一次进程换隔离，实测约 150ms；真成瓶颈再改常驻 worker。
+MCP_SETTINGS_FILE = os.path.join(DATA_DIR, "mcp_settings.json")
+MCP_ENDPOINT = "/api/mcp"
+MCP_TOOL_SCRIPT = os.path.join(_HERE, "tools", "canvas_mcp.py")
+MCP_RUN_TIMEOUT = 600.0
+
+
+def mcp_settings() -> Dict[str, Any]:
+    """远程 MCP 开关。默认关闭 —— 对公网写画布，必须管理员显式打开。"""
+    try:
+        with open(MCP_SETTINGS_FILE, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        "remote_enabled": bool(data.get("remote_enabled")),
+        "updated_at": data.get("updated_at") or "",
+    }
+
+
+def save_mcp_settings(patch: Dict[str, Any]) -> Dict[str, Any]:
+    cur = mcp_settings()
+    if "remote_enabled" in (patch or {}):
+        cur["remote_enabled"] = bool(patch.get("remote_enabled"))
+    cur["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    os.makedirs(os.path.dirname(MCP_SETTINGS_FILE), exist_ok=True)
+    with open(MCP_SETTINGS_FILE, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(cur, fh, ensure_ascii=False, indent=2)
+    return cur
+
+
+def _mcp_rpc_error(msg_id, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
+
+
+async def _mcp_relay(msg: Any, token: str) -> Optional[dict]:
+    """把一条 JSON-RPC 消息交给 canvas_mcp 子进程处理，取回它的回复。"""
+    port = int(getattr(app.state, "port", 0) or 3000)
+    env = dict(os.environ)
+    # 回环请求绝不能走系统代理（本机 127.0.0.1:17891 会让请求超时）
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "http_proxy", "https_proxy", "all_proxy"):
+        env.pop(key, None)
+    env.update({
+        "IC_BASE_URL": f"http://127.0.0.1:{port}",
+        "IC_SESSION": token,
+        "IC_MCP_AUTO_OPEN": "0",      # 服务端不要替用户弹浏览器
+        "IC_MCP_JOURNAL_DIR": os.path.join(DATA_DIR, "mcp_runs"),
+        "NO_PROXY": "*",
+        "PYTHONIOENCODING": "utf-8",
+    })
+    payload = (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+    try:
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, MCP_TOOL_SCRIPT],
+            input=payload,
+            capture_output=True,
+            timeout=MCP_RUN_TIMEOUT,
+            env=env,
+            creationflags=0x08000000 if os.name == "nt" else 0,  # CREATE_NO_WINDOW
+        )
+    except subprocess.TimeoutExpired:
+        return _mcp_rpc_error(None, -32000, "工具执行超时（600s）。出图请传 wait_seconds=0，稍后再取")
+    lines = (proc.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+    if not lines:
+        err = (proc.stderr or b"").decode("utf-8", "replace").strip()[-400:]
+        return _mcp_rpc_error(None, -32603, "MCP 子进程无输出" + (f"：{err}" if err else ""))
+    try:
+        return json.loads(lines[-1])
+    except ValueError:
+        return _mcp_rpc_error(None, -32603, "MCP 子进程返回的不是 JSON")
+
+
+@app.get("/api/mcp/info")
+def mcp_info(request: Request):
+    """公开发现接口：本站有没有开远程 MCP、地址、认证方式（给在线 agent 与安装向导）。"""
+    st = mcp_settings()
+    base = str(request.base_url).rstrip("/")
+    return {
+        "enabled": bool(st["remote_enabled"]),
+        "transport": "streamable-http",
+        "endpoint": MCP_ENDPOINT,
+        "url": base + MCP_ENDPOINT,
+        "auth": "Authorization: Bearer <会话令牌>",
+        "version": current_app_version(),
+    }
+
+
+@app.get("/api/mcp/settings")
+def mcp_settings_get(request: Request):
+    _current_user_or_401(request)
+    return mcp_settings()
+
+
+@app.put("/api/mcp/settings")
+def mcp_settings_put(payload: Dict[str, Any] = Body(default={})):
+    return save_mcp_settings(payload if isinstance(payload, dict) else {})
+
+
+@app.post(MCP_ENDPOINT)
+async def mcp_endpoint(request: Request):
+    """MCP Streamable HTTP 端点：单条或批量 JSON-RPC 消息。"""
+    if not mcp_settings()["remote_enabled"]:
+        return JSONResponse(
+            _mcp_rpc_error(None, -32001, "本站未启用远程 MCP（管理员在 API 设置页打开）"),
+            status_code=404,
+        )
+    raw = (request.headers.get("authorization") or "").strip()
+    token = raw[7:].strip() if raw.lower().startswith("bearer ") else ""
+    token = (token
+             or (request.headers.get("x-ic-session") or "").strip()
+             or (request.query_params.get("token") or "").strip())
+    if not _auth_store.session_user(token):
+        return JSONResponse(
+            _mcp_rpc_error(None, -32001, "未登录：请带 Authorization: Bearer <会话令牌>"),
+            status_code=401,
+        )
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(_mcp_rpc_error(None, -32700, "请求体不是 JSON"), status_code=400)
+    batch = isinstance(body, list)
+    messages = body if batch else [body]
+    replies: List[dict] = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            replies.append(_mcp_rpc_error(None, -32600, "非法 JSON-RPC 消息"))
+            continue
+        if msg.get("id") is None:
+            continue          # 通知（notifications/initialized 等）：按 MCP 规范不回包，整体回 202
+        reply = await _mcp_relay(msg, token)
+        if reply:
+            replies.append(reply)
+    if not replies:
+        return Response(status_code=202)   # 只有通知（无 id），按 MCP 规范回 202
+    return JSONResponse(replies if batch else replies[0])
+
+
 if __name__ == "__main__":
     import argparse
     import uvicorn
@@ -30953,6 +31108,9 @@ if __name__ == "__main__":
     _parser.add_argument("--port", type=int, default=3000)
     _args, _unknown = _parser.parse_known_args()
     _port = _args.port if 1 <= _args.port <= 65535 else 3000
+
+    # 远程 MCP 的回环中继要知道自己监听哪个端口（--port 可能是启动器临时挑的）
+    app.state.port = _port
 
     # 关闭服务端协议级 WebSocket ping：部分客户端（如 PS UXP 面板）不会自动回 pong，
     # 默认 20s ping/20s 超时会把这些连接每隔一会儿就踢掉造成"频繁断连"。
