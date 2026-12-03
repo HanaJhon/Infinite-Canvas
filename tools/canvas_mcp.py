@@ -377,8 +377,25 @@ TOOLS = {
     },
     "credits_estimate": {
         "handler": tool_credits_estimate,
-        "description": "花钱之前先估积分：返回 estimated / configured。",
-        "schema": {"type": "object", "properties": {"payload": {"type": "object"}}, "required": ["payload"]},
+        "description": (
+            "花钱之前先估积分（只读，不扣费）。返回 configured / credits / detail。"
+            "模型名可以直接给（如 nano-banana-pro）；同一模型在多个通道有不同价时返回 candidates，"
+            "再带上 provider 估。视频必须给 seconds（或 duration），否则按 1 秒估并返回 assumed_seconds。"
+        ),
+        "schema": {
+            "type": "object",
+            "properties": {
+                "model": {"type": "string", "description": "模型名，如 nano-banana-pro / gpt-image-2.5"},
+                "kind": {"type": "string", "enum": ["image", "video", "llm"],
+                         "description": "不填就按该模型配置的类型推定"},
+                "provider": {"type": "string", "description": "通道 id（ep_xxx），多通道不同价时必填"},
+                "count": {"type": "integer", "description": "图片张数，默认 1"},
+                "seconds": {"type": "number", "description": "视频时长（秒）"},
+                "resolution": {"type": "string", "description": "视频分辨率，如 720p / 1080p"},
+                "payload": {"type": "object", "description": "也可以直接把整个请求体塞进来"},
+            },
+            "required": ["model"],
+        },
     },
 }
 

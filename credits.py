@@ -470,7 +470,11 @@ class CreditsStore:
             credits = entry.get("per_image", 0) * count
             detail = {"per_image": entry.get("per_image", 0), "count": count}
         elif kind == "video":
-            seconds = max(0.0, _num(payload.get("seconds")))
+            seconds = max(0.0, _num(payload.get("seconds")) or _num(payload.get("duration")))
+            assumed = seconds <= 0
+            if assumed:
+                # 没给时长时别再把它估成 0：agent / MCP 只问「这条视频多少积分」也要有个价
+                seconds = 1.0
             resolution = _video_price_tier(payload.get("resolution"))
             table = entry.get("per_second") or {}
             per_second = _num(table.get(resolution))
@@ -480,6 +484,9 @@ class CreditsStore:
                 per_second = _num(next(iter(table.values())))
             credits = per_second * seconds
             detail = {"per_second": per_second, "seconds": seconds, "resolution": resolution}
+            if assumed:
+                detail["assumed_seconds"] = True
+                detail["hint"] = "视频按秒计价：传 seconds（如 5）才是整条片子的总价"
 
         return {
             "configured": True,

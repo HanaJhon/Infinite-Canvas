@@ -104,6 +104,14 @@ def main():
         est = store.estimate({"model": "x", "kind": "image", "count": 1})
         assert not est["configured"] and est["candidates"] == ["ep_1", "ep_2"], est
 
+        # 6c) 视频按秒计价：不给时长不许估成 0（agent 常只问「这条视频多少积分」）
+        store, _ = make_store(os.path.join(tmp, "h"), 10,
+                              {"ep_1::v": {"kind": "video", "per_second": {"720p": 0.14}}})
+        est = store.estimate({"model": "v", "kind": "video", "seconds": 5})
+        assert est["configured"] and est["credits"] == 0.7 and not est["detail"].get("assumed_seconds"), est
+        est = store.estimate({"model": "v", "kind": "video"})
+        assert est["credits"] > 0 and est["detail"]["assumed_seconds"], est
+
         main_py = open(os.path.join(ROOT, "main.py"), encoding="utf-8").read()
         assert 'if _charge.get("blocked"):' in main_py
         assert 'status_code=402' in main_py
