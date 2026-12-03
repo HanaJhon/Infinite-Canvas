@@ -31032,11 +31032,16 @@ def mcp_info(request: Request):
     """公开发现接口：本站有没有开远程 MCP、地址、认证方式（给在线 agent 与安装向导）。"""
     st = mcp_settings()
     base = str(request.base_url).rstrip("/")
+    # 已登录时顺手给出「带令牌的完整地址」：只支持填 URL 的云端 agent（豆包/扣子等）可以直接粘，
+    # 不必再跑任何本地脚本。未登录时不返回，避免公开泄露。
+    token = _session_token(request)
+    token = token if _auth_store.session_user(token) else ""
     return {
         "enabled": bool(st["remote_enabled"]),
         "transport": "streamable-http",
         "endpoint": MCP_ENDPOINT,
         "url": base + MCP_ENDPOINT,
+        "url_with_token": (base + MCP_ENDPOINT + "?token=" + token) if token else "",
         "auth": "Authorization: Bearer <会话令牌>",
         "version": current_app_version(),
     }

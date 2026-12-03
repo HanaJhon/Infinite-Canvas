@@ -208,6 +208,7 @@ echo {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}} | .\python\pytho
 |---|---|
 | agent 里看不到工具 | 配置里的路径写错，或改完没重启 agent；先跑「第 4 步」的手测命令 |
 | 手测报 `can't open file` | 脚本路径不对，用绝对路径 |
+| agent 报「项目文件不存在 / 没挂载」 | agent 跑在它自己的沙箱里，看不到你的磁盘。要么在你自己终端跑一条命令，要么改用远程 MCP（`/api/mcp?token=…`）——云端 agent 不需要项目文件 |
 | 手测报 `No module named` | 用了系统 python 而不是自带 `python\python.exe` |
 | 报「未登录」 | 账号密码没传对：重跑第 1 步引导；或换账号时设 `IC_USER` / `IC_PASSWORD` |
 | 报「冲突」 | 画布同时被网页改过：重新 `canvas_load` 再来 |
@@ -289,6 +290,7 @@ echo {"jsonrpc":"2.0","id":1,"method":"initialize","params":{}} | .\python\pytho
    ```
 
    只允许填 URL 的平台（豆包、扣子常见）改用 `https://your-domain/api/mcp?token=<令牌>` —— 令牌会进访问日志，能用请求头就别用它。
+   懒得拼：用浏览器**登录后**打开 `https://your-domain/api/mcp/info`，返回里的 `url_with_token` 就是现成的完整地址，复制即用。
 
 3. 验证：`curl https://your-domain/api/mcp/info` 回 `"enabled": true`。
 
