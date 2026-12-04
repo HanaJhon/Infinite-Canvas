@@ -72,8 +72,8 @@ Windows 用户也可直接双击根目录的 **`Lochou启动器.exe`**：图形�
 
 ```json
 { "mcpServers": { "infinite-canvas": {
-  "type": "http",
-  "url": "http://【填公网域名】/api/mcp",
+  "type": "https",
+  "url": "https://【填公网域名】/api/mcp",
   "headers": { "Authorization": "Bearer 【填入令牌内容】" } } } }
 ```
 
