@@ -36,6 +36,51 @@ Windows 用户也可直接双击根目录的 **`Lochou启动器.exe`**：图形�
 
 ## 接入 AI Agent（MCP）
 
+![在 API 设置页勾选「允许局域网 / 公网 agent 接入」并复制令牌](https://raw.githubusercontent.com/HanaJhon/Infinite-Canvas/main/docs/images/mcp-access-card.jpg)
+
+**最快接法**：管理员在 API 设置页勾选「允许局域网 / 公网 agent 接入」（如上图），从卡片里复制**局域网地址**或**令牌**，然后把对应那段 JSON 直接发给 agent 即可。三种场景只差一个 `url`：
+
+**本地版**（agent 和无限画布在同一台电脑）
+
+0. 手动启动 Infinite-Canvas 并配置好 API，达到可运行使用的状态
+1. 使用管理员账号进入 API 设置，勾选「允许局域网 / 公网 agent 接入」（如图），复制令牌内容
+2. 打开 agent 发送以下内容（`【】` 符号需要删除）：
+
+```json
+{ "mcpServers": { "infinite-canvas": {
+  "type": "http",
+  "url": "http://127.0.0.1:3000/api/mcp",
+  "headers": { "Authorization": "Bearer 【填入令牌内容】" } } } }
+```
+
+**局域网版**（agent 在同一局域网的别的电脑 / 手机上）
+
+0. 管理员需手动启动 Infinite-Canvas 并配置好 API，达到可运行使用的状态，进入 API 设置勾选「允许局域网 / 公网 agent 接入」（如图）
+1. 复制管理员提供的令牌号，打开 agent 发送以下内容（`【】` 符号需要删除）：
+
+```json
+{ "mcpServers": { "infinite-canvas": {
+  "type": "http",
+  "url": "http://【填局域网IP】:3000/api/mcp",
+  "headers": { "Authorization": "Bearer 【填入令牌内容】" } } } }
+```
+
+**公网版**（云端 agent：豆包 / 扣子 / 网页版 Claude 等）
+
+0. 管理员需手动启动 Infinite-Canvas 并配置好 API，达到可运行使用的状态，进入 API 设置勾选「允许局域网 / 公网 agent 接入」（如图）
+1. 复制管理员提供的令牌号，打开 agent 发送以下内容（`【】` 符号需要删除）：
+
+```json
+{ "mcpServers": { "infinite-canvas": {
+  "type": "http",
+  "url": "http://【填公网域名】/api/mcp",
+  "headers": { "Authorization": "Bearer 【填入令牌内容】" } } } }
+```
+
+> 公网域名怎么来、开关怎么关、排错看哪张表，见下面「第 5 步：局域网 / 公网部署」。
+> 想更省事（同一台电脑、不用贴令牌）：见「一条命令接入（推荐）」——它用 stdio，不占端口。
+
+
 先厘清一件事：**不是把整个项目「装进」agent**，而是三样东西各就各位：
 
 1. 你本机跑着无限画布（网页服务，默认 `3000` 端口）；
