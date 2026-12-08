@@ -25,7 +25,7 @@
     </script>
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=1.4.5.1767196800"></script>
     <script src="/static/js/theme.js?v=1.4.5.1794556649"></script>
-    <script src="/static/js/i18n.js?v=1.4.5.1795687383"></script>
+    <script src="/static/js/i18n.js?v=1.4.5.1796709338"></script>
     <style>
         @import url('/static/vendor/css/fonts.css?v=1.4.5.1767196800');
 
@@ -1693,6 +1693,22 @@
             font-weight: 600;
         }
         .mhome-row.is-danger > span { flex: 0 0 auto; }
+        /* MCP 接入弹层（所有账号可看自己那份令牌） */
+        .mcp-sheet { position: fixed; inset: 0; z-index: 4200; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, .46); }
+        .mcp-sheet[hidden] { display: none; }
+        .mcp-sheet-box { width: 100%; max-width: 560px; max-height: 86vh; overflow: auto; background: var(--card, #fff); color: var(--strong-text, #111827); border-radius: 16px; padding: 18px 18px 16px; box-shadow: 0 24px 60px rgba(15, 23, 42, .28); }
+        .mcp-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .mcp-sheet-head b { font-size: 15.5px; }
+        .mcp-sheet-x { border: 0; background: transparent; font-size: 22px; line-height: 1; cursor: pointer; color: #94a3b8; padding: 0 4px; }
+        .mcp-sheet-hint { margin: 8px 0 14px; font-size: 12.5px; line-height: 1.65; color: #64748b; }
+        .mcp-sheet-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .mcp-sheet-label { flex: 1 0 100%; font-size: 12px; font-weight: 600; color: #64748b; margin: 10px 0 6px; }
+        .mcp-sheet-input { flex: 1 1 220px; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid #e2e8f0; border-radius: 9px; background: #f7f8fa; font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; color: #334155; }
+        .mcp-sheet-copy { flex: 0 0 auto; min-width: 58px; height: 34px; padding: 0 12px; border: 1px solid #e2e8f0; border-radius: 9px; background: #fff; font-size: 12.5px; cursor: pointer; }
+        .mcp-sheet-copy:active { background: #f1f5f9; }
+        .mcp-sheet-jsonwrap { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+        .mcp-sheet-json { flex: 1 1 100%; margin: 0; max-height: 210px; overflow: auto; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 9px; background: #f7f8fa; font: 11.5px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; color: #334155; white-space: pre-wrap; overflow-wrap: anywhere; }
+
         body.mobile-portrait .mobile-tabs {
             position: fixed;
             left: 0; right: 0; bottom: 0;
@@ -1865,6 +1881,11 @@
                         <b class="mhome-row-value" id="mhomeCredits">—</b>
                         <b class="mhome-chev">›</b>
                     </button>
+                    <button class="mhome-row" type="button" id="mhomeRowMcp" onclick="openMcpSheet()">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="3"></rect><path d="M8 21h8M12 18v3"></path><path d="M7 9l2.5 2.5L7 14M12.5 14H17"></path></svg>
+                        <span data-i18n="me.mcp">MCP 接入</span>
+                        <b class="mhome-chev">›</b>
+                    </button>
                     <button class="mhome-row" type="button" id="mhomeRowApi" onclick="mobileOpenApi()">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1"></path><path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"></path></svg>
                         <span data-i18n="common.apiSettings">API 设置</span>
@@ -1896,13 +1917,13 @@
                     <span data-i18n="me.logout">退出登录</span>
                 </button>
             </section>
-            <iframe id="frame-online" data-src="/static/online.html?v=1.4.5.1796284128" scrolling="yes"></iframe>
-            <iframe id="frame-xvai" data-src="/static/xvai.html?v=1.4.5.1796284128" scrolling="yes"></iframe>
+            <iframe id="frame-online" data-src="/static/online.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
+            <iframe id="frame-xvai" data-src="/static/xvai.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
             <iframe id="frame-asset-manager" data-src="/static/asset-manager.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
             <iframe id="frame-accounts" data-src="/accounts.html" scrolling="yes"></iframe>
             <iframe id="frame-credits" data-src="/credits.html" scrolling="yes"></iframe>
-            <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
-            <iframe id="frame-canvas" class="active" src="/static/canvas-list.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
+            <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=1.4.5.1796709352" scrolling="yes"></iframe>
+            <iframe id="frame-canvas" class="active" src="/static/canvas-list.html?v=1.4.5.1796709352" scrolling="yes"></iframe>
 
         </main>
 
@@ -2285,6 +2306,72 @@
             proxy.dataset.page = 'api-settings';
             switchUI(proxy, 'api-settings');
         }
+
+        function mcpSheetMcpJson(url) {
+            const cfg = { mcpServers: { 'infinite-canvas': { type: 'http', url: url, headers: { Authorization: 'Bearer 【填入令牌内容】' } } } };
+            return JSON.stringify(cfg, null, 2);
+        }
+        function openMcpSheet() {
+            const sheet = document.getElementById('mcpSheet');
+            const hint = document.getElementById('mcpSheetHint');
+            const urlEl = document.getElementById('mcpSheetUrl');
+            const jsonEl = document.getElementById('mcpSheetJson');
+            if (!sheet) return;
+            if (typeof document.getElementById('accountPop') === 'object') {
+                const pop = document.getElementById('accountPop');
+                if (pop) pop.classList.remove('on');
+            }
+            sheet.hidden = false;
+            hint.textContent = '正在读取…';
+            urlEl.value = '';
+            jsonEl.textContent = '—';
+            fetch('/api/mcp/info', { credentials: 'same-origin' })
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (info) {
+                    if (!info) { hint.textContent = '读取失败，请刷新页面后重试。'; return; }
+                    const url = info.url_with_token || '';
+                    if (!url) {
+                        hint.textContent = '没拿到令牌：请确认已登录（刷新页面重试）。';
+                        return;
+                    }
+                    urlEl.value = url;
+                    jsonEl.textContent = mcpSheetMcpJson(url);
+                    hint.textContent = info.enabled
+                        ? '这条地址就是你这个账号的身份，别转给别人（对方会看到你的画布和积分）。'
+                        : '管理员还没打开「允许局域网 / 公网 agent 接入」，现在这条地址暂时连不上；同机使用可让 agent 直接跑本地 stdio。';
+                })
+                .catch(function () { hint.textContent = '网络错误，请刷新页面后重试。'; });
+        }
+        function closeMcpSheet() {
+            const sheet = document.getElementById('mcpSheet');
+            if (sheet) sheet.hidden = true;
+        }
+        function copyMcpSheet(which) {
+            const text = which === 'json'
+                ? (document.getElementById('mcpSheetJson') || {}).textContent || ''
+                : (document.getElementById('mcpSheetUrl') || {}).value || '';
+            if (!text || text === '—') return;
+            const done = function () {
+                const hint = document.getElementById('mcpSheetHint');
+                if (hint) hint.textContent = '已复制，粘到 agent 的 MCP 配置里即可。';
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(function () {
+                    const el = document.getElementById('mcpSheetUrl');
+                    if (el && which === 'url') { el.removeAttribute('readonly'); el.select(); document.execCommand('copy'); el.setAttribute('readonly', 'readonly'); done(); }
+                });
+            } else {
+                const el = document.getElementById('mcpSheetUrl');
+                if (el && which === 'url') { el.removeAttribute('readonly'); el.select(); document.execCommand('copy'); el.setAttribute('readonly', 'readonly'); done(); }
+            }
+        }
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') closeMcpSheet();
+        });
+        document.addEventListener('click', function (e) {
+            const sheet = document.getElementById('mcpSheet');
+            if (sheet && !sheet.hidden && e.target === sheet) closeMcpSheet();
+        });
 
         function mobileToggleTheme() {
             toggleTheme();
@@ -3265,6 +3352,25 @@
   #accountPop button:hover{background:var(--hover,#f1f3f8);}
   #accountPop button.danger{color:#e5484d;}
 </style>
+<div id="mcpSheet" class="mcp-sheet" hidden>
+  <div class="mcp-sheet-box" role="dialog" aria-modal="true" aria-labelledby="mcpSheetTitle">
+    <div class="mcp-sheet-head">
+      <b id="mcpSheetTitle">MCP 接入</b>
+      <button type="button" class="mcp-sheet-x" onclick="closeMcpSheet()" aria-label="关闭">×</button>
+    </div>
+    <p class="mcp-sheet-hint" id="mcpSheetHint">正在读取…</p>
+    <div class="mcp-sheet-row">
+      <span class="mcp-sheet-label">接入地址</span>
+      <input class="mcp-sheet-input" id="mcpSheetUrl" readonly placeholder="登录后自动生成">
+      <button type="button" class="mcp-sheet-copy" onclick="copyMcpSheet('url')">复制</button>
+    </div>
+    <div class="mcp-sheet-jsonwrap">
+      <span class="mcp-sheet-label">配置 JSON（整段发给 agent）</span>
+      <pre class="mcp-sheet-json" id="mcpSheetJson">—</pre>
+      <button type="button" class="mcp-sheet-copy" onclick="copyMcpSheet('json')">复制 JSON</button>
+    </div>
+  </div>
+</div>
 <div id="accountPop">
   <div class="acc-head">
     <div class="acc-name" id="accPopName">…</div>
@@ -3273,6 +3379,7 @@
   <button type="button" id="accPopCredits">我的积分</button>
   <button type="button" id="accPopManage">账号管理</button>
   <button type="button" id="accPopApi">API 设置</button>
+  <button type="button" id="accPopMcp">MCP 接入</button>
   <button type="button" class="danger" id="accPopLogout">退出登录</button>
 </div>
 <script>
@@ -3326,6 +3433,11 @@
   });
 
   // API 设置：复用页面原有的 switchUI（就是原来那个 pill 干的事）
+  var accMcp = document.getElementById('accPopMcp');
+  if (accMcp) accMcp.addEventListener('click', function () {
+    document.getElementById('accountPop').classList.remove('on');
+    openMcpSheet();
+  });
   document.getElementById('accPopApi').addEventListener('click', function () {
     pop.classList.remove('on');
     try {

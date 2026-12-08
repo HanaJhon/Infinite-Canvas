@@ -39,6 +39,7 @@
         "me.notLoggedIn": { zh: "未登录", en: "Not signed in" },
         "me.account": { zh: "账号管理", en: "Accounts" },
         "me.credits": { zh: "我的积分", en: "My credits" },
+        "me.mcp": { zh: "MCP 接入", en: "MCP access" },
         "me.language": { zh: "语言", en: "Language" },
         "me.update": { zh: "检查更新", en: "Check for updates" },
         "me.logout": { zh: "退出登录", en: "Sign out" },
