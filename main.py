@@ -16334,7 +16334,7 @@ GRSAI_GPT_QUALITY_OPTIONS = {
     "gpt-image-2.6-sunburst": {"auto", "low", "medium", "high"},
 }
 GRSAI_GPT_GIF_MODELS = {"gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}
-GRSAI_GPT_SVG_MODELS = {"gpt-image-2.6"}
+GRSAI_GPT_SVG_MODELS = {"gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}
 
 def grsai_gpt_pixel_only_model(model):
     name = str(model or "").strip().lower()

@@ -35,6 +35,10 @@ const cases = [
   ['gpt-image-2', 'webp', '', ''],          // GPT 系只认 png/gif/svg，webp 会被夹掉
   ['gpt-image-2', 'gif', '', ''],            // 基础款不认 gif
   ['gpt-image-2.6-flare', 'gif', '', 'gif'],
+  ['gpt-image-2.6-flare', 'svg', '', 'svg'],   // 2.6 系 gif 与 svg 都有
+  ['gpt-image-2.6-sunburst', 'svg', '', 'svg'],
+  ['gpt-image-2.5-sunburst', 'gif', '', ''],   // 2.5 系两个都不认
+  ['gpt-image-2.5-sunburst', 'svg', '', ''],
   ['gpt-image-2.6', 'auto', '画个 gif 动图', 'gif'],   // 提示词兜底仍然生效
   ['nano-banana-pro', 'svg', '', ''],        // 换模型后的残留必须被夹掉
   ['nano-banana-pro', 'png', '', 'png'],     // 其余模型保持原有透传行为
@@ -62,16 +66,15 @@ def test_online_page_gates_format_by_model():
     assert "if(!isGptImageModel(name)) return [];" in html
     # 控件显隐与提交都由模型判定
     assert "syncOutputFormatField()" in html
-    assert "if(isGptImageModel(selectedModel) && outputFormat !== 'auto') reqBody.output_format = outputFormat;" in html
+    assert "if(outputFormat !== 'auto' && outputFormatOptions(selectedModel).includes(outputFormat)) reqBody.output_format = outputFormat;" in html
     # GIF 只给 2.6 系、SVG 只给 gpt-image-2.6（与后端白名单一致）
-    assert r"if(/^gpt-image-2\.6/.test(name)) list.push('gif');" in html
-    assert "if(name === 'gpt-image-2.6') list.push('svg');" in html
+    assert r"if(/^gpt-image-2\.6/.test(name)) list.push('gif', 'svg');" in html
 
 
 def test_backend_svg_only_for_grsai_26():
     src = read("main.py")
     assert 'if output_format == "svg" and not (is_grsai_nano and is_grsai_gpt_image_model_name(model)):' in src
-    assert 'GRSAI_GPT_SVG_MODELS = {"gpt-image-2.6"}' in src
+    assert 'GRSAI_GPT_SVG_MODELS = {"gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}' in src
     assert 'GRSAI_GPT_GIF_MODELS = {"gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}' in src
 
 

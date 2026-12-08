@@ -901,8 +901,8 @@
             const name = String(model || "").trim().toLowerCase();
             if(!isGptImageModel(name)) return [];
             const list = ['auto', 'png', 'jpeg', 'webp'];
-            if(/^gpt-image-2\.6/.test(name)) list.push('gif');
-            if(name === 'gpt-image-2.6') list.push('svg');
+            // gif / svg 都只给 2.6 系（2.5 系上游不认，口径同 gpt-image-playground 的模型能力表）
+            if(/^gpt-image-2\.6/.test(name)) list.push('gif', 'svg');
             return list;
         }
         function syncOutputFormatField(){
@@ -2759,7 +2759,8 @@
                 }
                 if(QUALITY_PROTOCOLS.has(providerProtocol(provider))) reqBody.quality = quality;
                 // GPT Image 系才传输出格式；model 用的是本次实际提交的模型，跟画布 settings 完全隔离
-                if(isGptImageModel(selectedModel) && outputFormat !== 'auto') reqBody.output_format = outputFormat;
+                // 只发这个型号真正支持的档位（切模型后的残留值不许漏给上游）
+            if(outputFormat !== 'auto' && outputFormatOptions(selectedModel).includes(outputFormat)) reqBody.output_format = outputFormat;
                 const result = await fetch('/api/online-image', {
                     method:'POST', headers:{'Content-Type':'application/json'},
                     body:JSON.stringify(reqBody)

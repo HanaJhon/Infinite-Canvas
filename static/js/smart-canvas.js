@@ -4700,14 +4700,14 @@ function renderQualityControl(){
 }
 // 输出格式：auto=不传（跟随上游默认）；png/jpeg/webp/gif/svg 透传给支持的上游
 const OUTPUT_FORMAT_VALUES = ['auto', 'png', 'jpeg', 'webp', 'gif'];
-/* GPT Image 系（Grsai 文档 2026-11-20）只认 png/gif/svg：gif 仅 2.6 系、svg 仅 gpt-image-2.6。
-   jpeg/webp 传过去会被忽略，索性不给选。 */
+/* GPT Image 系只认 png/gif/svg：gif 与 svg 都只给 2.6 系（2.6 / 2.6-flare / 2.6-sunburst），
+   jpeg/webp 传过去会被忽略，索性不给选。口径同 alasano/gpt-image-playground 的
+   src/lib/models.ts：2.5 系 gif=false svg=false，2.6 系两个都为 true。 */
 function outputFormatOptionsForModel(model){
     const name = String(model || '').trim().toLowerCase();
     if(!/^gpt-image-/.test(name)) return OUTPUT_FORMAT_VALUES;
     const list = ['auto', 'png'];
-    if(/^gpt-image-2\.6/.test(name)) list.push('gif');
-    if(name === 'gpt-image-2.6') list.push('svg');
+    if(/^gpt-image-2\.6/.test(name)) list.push('gif', 'svg');
     return list;
 }
 function normalizeOutputFormat(value){
