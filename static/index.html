@@ -25,7 +25,7 @@
     </script>
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=1.4.5.1767196800"></script>
     <script src="/static/js/theme.js?v=1.4.5.1794556649"></script>
-    <script src="/static/js/i18n.js?v=1.4.5.1796709338"></script>
+    <script src="/static/js/i18n.js?v=1.4.5.1796709574"></script>
     <style>
         @import url('/static/vendor/css/fonts.css?v=1.4.5.1767196800');
 
@@ -1917,13 +1917,13 @@
                     <span data-i18n="me.logout">退出登录</span>
                 </button>
             </section>
-            <iframe id="frame-online" data-src="/static/online.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
-            <iframe id="frame-xvai" data-src="/static/xvai.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
+            <iframe id="frame-online" data-src="/static/online.html?v=1.4.5.1796710081" scrolling="yes"></iframe>
+            <iframe id="frame-xvai" data-src="/static/xvai.html?v=1.4.5.1796710081" scrolling="yes"></iframe>
             <iframe id="frame-asset-manager" data-src="/static/asset-manager.html?v=1.4.5.1796290990" scrolling="yes"></iframe>
             <iframe id="frame-accounts" data-src="/accounts.html" scrolling="yes"></iframe>
             <iframe id="frame-credits" data-src="/credits.html" scrolling="yes"></iframe>
-            <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=1.4.5.1796709352" scrolling="yes"></iframe>
-            <iframe id="frame-canvas" class="active" src="/static/canvas-list.html?v=1.4.5.1796709352" scrolling="yes"></iframe>
+            <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=1.4.5.1796710081" scrolling="yes"></iframe>
+            <iframe id="frame-canvas" class="active" src="/static/canvas-list.html?v=1.4.5.1796710081" scrolling="yes"></iframe>
 
         </main>
 
@@ -2307,8 +2307,8 @@
             switchUI(proxy, 'api-settings');
         }
 
-        function mcpSheetMcpJson(url) {
-            const cfg = { mcpServers: { 'infinite-canvas': { type: 'http', url: url, headers: { Authorization: 'Bearer 【填入令牌内容】' } } } };
+        function mcpSheetMcpJson(url, token) {
+            const cfg = { mcpServers: { 'infinite-canvas': { type: 'http', url: url, headers: { Authorization: 'Bearer ' + (token || '【填入令牌内容】') } } } };
             return JSON.stringify(cfg, null, 2);
         }
         function openMcpSheet() {
@@ -2335,7 +2335,9 @@
                         return;
                     }
                     urlEl.value = url;
-                    jsonEl.textContent = mcpSheetMcpJson(url);
+                    const token = (url.match(/[?&]token=([^&]+)/) || [])[1] || '';
+                    // 配置 JSON 用不带令牌的干净地址 + Bearer 头（与 README 示例一致）
+                    jsonEl.textContent = mcpSheetMcpJson(info.url || url.split('?')[0], token);
                     hint.textContent = info.enabled
                         ? '这条地址就是你这个账号的身份，别转给别人（对方会看到你的画布和积分）。'
                         : '管理员还没打开「允许局域网 / 公网 agent 接入」，现在这条地址暂时连不上；同机使用可让 agent 直接跑本地 stdio。';
