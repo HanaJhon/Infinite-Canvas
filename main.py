@@ -31036,9 +31036,12 @@ def mcp_info(request: Request):
     # 已登录时顺手给出「带令牌的完整地址」：只支持填 URL 的云端 agent（豆包/扣子等）可以直接粘，
     # 不必再跑任何本地脚本。未登录时不返回，避免公开泄露。
     token = _session_token(request)
-    token = token if _auth_store.session_user(token) else ""
+    _me = _auth_store.session_user(token)
+    token = token if _me else ""
     return {
         "enabled": bool(st["remote_enabled"]),
+        # 只有管理员能改开关（PUT /api/mcp/settings 在 _ADMIN_ONLY_WRITES_EXACT 里）
+        "can_manage": bool(_me and _me.get("role") == "admin"),
         "transport": "streamable-http",
         "endpoint": MCP_ENDPOINT,
         "url": base + MCP_ENDPOINT,

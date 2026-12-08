@@ -38,6 +38,20 @@ def test_no_shared_token_in_frontend():
             assert bad not in text, f"{rel} 疑似写死共享令牌"
 
 
+def test_settings_card_merged_into_sheet():
+    """API 设置页不再重复一份 MCP 卡片；管理员开关搬进弹层，按 can_manage 显示。"""
+    settings_html = read("static/api-settings.html")
+    assert "mcpAccessCard" not in settings_html, "API 设置页仍保留 MCP 卡片"
+    assert "mcpRemoteToggle" not in settings_html
+    settings_js = read("static/js/api-settings.js")
+    assert "loadMcpAccess" not in settings_js, "API 设置的 MCP 逻辑没删干净"
+    index = read("static/index.html")
+    assert 'id="mcpSheetToggle"' in index
+    assert "info.can_manage" in index
+    main = read("main.py")
+    assert '"can_manage"' in main, "/api/mcp/info 必须回 can_manage，否则开关对谁都不显示"
+
+
 if __name__ == "__main__":
     test_member_entry_exists()
     test_no_shared_token_in_frontend()

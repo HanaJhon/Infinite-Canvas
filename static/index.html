@@ -1701,6 +1701,9 @@
         .mcp-sheet-head b { font-size: 15.5px; }
         .mcp-sheet-x { border: 0; background: transparent; font-size: 22px; line-height: 1; cursor: pointer; color: #94a3b8; padding: 0 4px; }
         .mcp-sheet-hint { margin: 8px 0 14px; font-size: 12.5px; line-height: 1.65; color: #64748b; }
+        .mcp-sheet-toggle { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 12.5px; color: #475569; cursor: pointer; }
+        .mcp-sheet-toggle[hidden] { display: none; }
+        .mcp-sheet-toggle input { width: 15px; height: 15px; accent-color: #6366f1; cursor: pointer; }
         .mcp-sheet-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .mcp-sheet-label { flex: 1 0 100%; font-size: 12px; font-weight: 600; color: #64748b; margin: 10px 0 6px; }
         .mcp-sheet-input { flex: 1 1 220px; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid #e2e8f0; border-radius: 9px; background: #f7f8fa; font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; color: #334155; }
@@ -1917,12 +1920,12 @@
                     <span data-i18n="me.logout">退出登录</span>
                 </button>
             </section>
-            <iframe id="frame-online" data-src="/static/online.html?v=1.4.6.1796710081" scrolling="yes"></iframe>
-            <iframe id="frame-xvai" data-src="/static/xvai.html?v=1.4.6.1796710081" scrolling="yes"></iframe>
+            <iframe id="frame-online" data-src="/static/online.html?v=1.4.6.1796713518" scrolling="yes"></iframe>
+            <iframe id="frame-xvai" data-src="/static/xvai.html?v=1.4.6.1796713518" scrolling="yes"></iframe>
             <iframe id="frame-asset-manager" data-src="/static/asset-manager.html?v=1.4.6.1796713518" scrolling="yes"></iframe>
             <iframe id="frame-accounts" data-src="/accounts.html" scrolling="yes"></iframe>
             <iframe id="frame-credits" data-src="/credits.html" scrolling="yes"></iframe>
-            <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=1.4.6.1796713518" scrolling="yes"></iframe>
+            <iframe id="frame-api-settings" data-src="/static/api-settings.html?v=1.4.6.1796716057" scrolling="yes"></iframe>
             <iframe id="frame-canvas" class="active" src="/static/canvas-list.html?v=1.4.6.1796713518" scrolling="yes"></iframe>
 
         </main>
@@ -2335,6 +2338,10 @@
                         return;
                     }
                     urlEl.value = url;
+                    var wrap = document.getElementById('mcpSheetToggleWrap');
+                    var box = document.getElementById('mcpSheetToggle');
+                    if (wrap) wrap.hidden = !info.can_manage;
+                    if (box && info.can_manage) box.checked = !!info.enabled;
                     const token = (url.match(/[?&]token=([^&]+)/) || [])[1] || '';
                     // 配置 JSON 用不带令牌的干净地址 + Bearer 头（与 README 示例一致）
                     jsonEl.textContent = mcpSheetMcpJson(info.url || url.split('?')[0], token);
@@ -2343,6 +2350,24 @@
                         : '管理员还没打开「允许局域网 / 公网 agent 接入」，现在这条地址暂时连不上；同机使用可让 agent 直接跑本地 stdio。';
                 })
                 .catch(function () { hint.textContent = '网络错误，请刷新页面后重试。'; });
+        }
+        function toggleMcpRemote(on) {
+            var box = document.getElementById('mcpSheetToggle');
+            fetch('/api/mcp/settings', {
+                method: 'PUT',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ remote_enabled: !!on })
+            }).then(function (r) {
+                return r.json().then(function (data) {
+                    if (!r.ok) throw new Error(data.detail || ('保存失败 ' + r.status));
+                    openMcpSheet();
+                });
+            }).catch(function (err) {
+                if (box) box.checked = !on;
+                var hint = document.getElementById('mcpSheetHint');
+                if (hint) hint.textContent = '保存失败：' + String(err.message || err);
+            });
         }
         function closeMcpSheet() {
             const sheet = document.getElementById('mcpSheet');
@@ -3361,6 +3386,10 @@
       <button type="button" class="mcp-sheet-x" onclick="closeMcpSheet()" aria-label="关闭">×</button>
     </div>
     <p class="mcp-sheet-hint" id="mcpSheetHint">正在读取…</p>
+    <label class="mcp-sheet-toggle" id="mcpSheetToggleWrap" hidden>
+      <input type="checkbox" id="mcpSheetToggle" onchange="toggleMcpRemote(this.checked)">
+      <span>允许局域网 / 公网 agent 接入</span>
+    </label>
     <div class="mcp-sheet-row">
       <span class="mcp-sheet-label">接入地址</span>
       <input class="mcp-sheet-input" id="mcpSheetUrl" readonly placeholder="登录后自动生成">
