@@ -2199,7 +2199,8 @@ sealed class LauncherHost : IDisposable
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            // 官方 api.openai.com 走代理时首包 TLS 握手常超过 12s，12s 太短会误报「拉取超时」
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
             using var resp = await _pingHttpClient.SendAsync(req, cts.Token);
             var bodyText = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
@@ -2250,7 +2251,7 @@ sealed class LauncherHost : IDisposable
         }
         catch (OperationCanceledException)
         {
-            return new { ok = false, error = "拉取超时（>12s）" };
+            return new { ok = false, error = "拉取超时（>45s）：网络/代理不稳定，或该地址不支持 /models 列表" };
         }
         catch (Exception ex)
         {

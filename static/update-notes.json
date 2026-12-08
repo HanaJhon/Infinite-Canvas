@@ -1,13 +1,22 @@
 {
-  "version": "1.4.5",
-  "updated_at": 1796290000,
+  "version": "1.4.6",
+  "updated_at": 1796713481,
   "items": [
-    {"type": "feat", "text": "API 设置页新增「MCP 接入」卡片：一个开关就能放行局域网 / 云端 agent，卡片里直接给（局域网地址 / 当前地址 / 令牌）三行可复制内容，关掉开关地址立即失效。"},
-    {"type": "feat", "text": "一条命令接入：canvas_mcp_setup.py --install 自动把配置写进 Claude Code、Cursor、Codex、Gemini CLI，其余 agent 打印可直接粘贴的 JSON。"},
-    {"type": "feat", "text": "首次部署引导会自动复用站点已有的生图通道，不再重复索要 API Key / Base URL。"},
-    {"type": "fix", "text": "修掉 README 里写了、页面上却找不到的「远程 MCP 开关」：现在确实有开关，局域网和公网两种接法都写了完整步骤和排错表。"},
-    {"type": "fix", "text": "内网 IP 探测会跳过代理 / 组网工具给出的假地址（198.18.x），不再把局域网地址填成连不通的那个。"},
-    {"type": "fix", "text": "修掉引导脚本在简体中文控制台直接崩溃的问题（emoji 无法用 GBK 编码）。"},
-    {"type": "improve", "text": "README 重写：启动方式、账号注册、API 配置、各 agent 配置、局域网与公网接入、常见故障，按步骤重排。"}
+    {
+      "type": "feat",
+      "text": "每个账号都能看到自己的 MCP 接入：以前只有管理员能在 API 设置里拿到地址，普通成员拿不到令牌；现在「我的」页和账号弹层都多了「MCP 接入」入口，点开就是本账号专属的地址与令牌。"
+    },
+    {
+      "type": "fix",
+      "text": "MCP 配置 JSON 改成干净写法：url 只写 /api/mcp，令牌放在 Authorization: Bearer 头里，整段复制给 agent 就能用。"
+    },
+    {
+      "type": "fix",
+      "text": "启动器拉取模型超时从 12 秒放宽到 45 秒：官方 api.openai.com 走代理时首包握手常超过 12 秒，原来必然误报「拉取超时」。"
+    },
+    {
+      "type": "fix",
+      "text": "拉取模型失败时提示具体原因：带上异常类型、目标主机和排查方向（连接超时 / 读超时 / 连不上），不再是光秃秃的 timed out。"
+    }
   ]
 }

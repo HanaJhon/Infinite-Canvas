@@ -20987,7 +20987,7 @@ async def fetch_models_from_upstream(base_url: str, api_key: str, protocol: str 
                         }
             except Exception:
                 pass
-        raise HTTPException(status_code=502, detail=f"请求上游模型列表失败：{e}")
+        raise HTTPException(status_code=502, detail=f"请求上游模型列表失败：{friendly_upstream_http_error(e)}")
     grouped, ids = parse_upstream_models(raw, protocol)
     grouped, ids = apply_agnes_model_defaults(base_url, grouped, ids)
     grouped = apply_locked_recommended_model_rules(base_url, grouped)
