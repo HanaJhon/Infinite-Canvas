@@ -65,6 +65,8 @@
         .choice-chips .ratio-chip > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         /* 模型数量多（10+）时：两列网格 + 限高滚动，避免把面板拉成一长条 */
         .size-row > .model-field, .size-row > .provider-field { grid-column:1/-1; }
+        /* 输出格式（只有 GPT 系出现）整行放最后：质量/数量先各占半行，避免中间空一格 */
+        .size-row > #formatField { grid-column:1/-1; }
         #qualitySelectChips, #countSelectChips { grid-template-columns:repeat(2,minmax(0,1fr)); }
         #providerSelectChips .ratio-chip, #qualitySelectChips .ratio-chip, #countSelectChips .ratio-chip { height:37px; font-size:12px; }
         #modelSelectChips { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); max-height:196px; overflow-y:auto; scrollbar-width:thin; }
@@ -424,6 +426,16 @@
                                 <option value="low" data-i18n="online.qualityLow">低</option>
                                 <option value="medium" data-i18n="online.qualityMedium">中</option>
                                 <option value="high" data-i18n="online.qualityHigh">高</option>
+                                <option value="xhigh">XHIGH</option>
+                                <option value="max">MAX</option>
+                            </select>
+                        </label>
+                        <label id="countField" class="size-field">
+                            <select id="countSelect" class="size-select" onchange="setCount(this.value)" title="Count">
+                                <option value="1" selected>×1</option>
+                                <option value="2">×2</option>
+                                <option value="3">×3</option>
+                                <option value="4">×4</option>
                             </select>
                         </label>
                         <label id="formatField" class="size-field" style="display:none">
@@ -434,14 +446,6 @@
                                 <option value="webp">WEBP</option>
                                 <option value="gif">GIF</option>
                                 <option value="svg">SVG</option>
-                            </select>
-                        </label>
-                        <label id="countField" class="size-field">
-                            <select id="countSelect" class="size-select" onchange="setCount(this.value)" title="Count">
-                                <option value="1" selected>×1</option>
-                                <option value="2">×2</option>
-                                <option value="3">×3</option>
-                                <option value="4">×4</option>
                             </select>
                         </label>
                     </div>
@@ -973,6 +977,13 @@
             runninghub:'online.modeRunningHub', jimeng:'online.modeJimeng',
             volcengine:'online.modeVolcengine', gemini:'online.modeGemini'
         };
+        // GPT Image 系质量档位，与画布 GPT_IMAGE_QUALITY_OPTIONS 同一套规则（对齐 gpt-image-playground）。
+        function onlineQualityOptions(model){
+            const name = String(model || '').trim().toLowerCase();
+            // 只有 2.5 / 2.6 系多出 xhigh、max；基础款保持原来的四档（官方 OpenAI 也认 low/medium/high）
+            if(/^gpt-image-2\.[56]/.test(name)) return ['auto','low','medium','high','xhigh','max'];
+            return ['auto','low','medium','high'];
+        }
         // 与画布参数面板一致：gemini 图像模型也显示 quality（后端透传，上游不认识就忽略）；
         // ComfyUI / RunningHub / 即梦这些本地工作流没有这个参数，仍然隐藏。
         const QUALITY_PROTOCOLS = new Set(['api','apimart','gemini']);
@@ -986,7 +997,12 @@
             const qf = document.getElementById('qualityField');
             if(qf) qf.style.display = QUALITY_PROTOCOLS.has(proto) ? '' : 'none';
             const qs = document.getElementById('qualitySelect');
-            if(qs) qs.value = quality;
+            if(qs){
+                const qOpts = onlineQualityOptions(selectedModel);
+                if(!qOpts.includes(quality)) quality = 'auto';
+                Array.from(qs.options).forEach(opt => { opt.hidden = !qOpts.includes(opt.value); });
+                qs.value = quality;
+            }
             // RunningHub 每次出图都是一次完整工作流运行，隐藏数量并固定为 1，避免误触发多次昂贵任务。
             if(proto === 'runninghub') outputCount = 1;
             const cf = document.getElementById('countField');

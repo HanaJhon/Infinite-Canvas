@@ -4668,17 +4668,18 @@ function renderInlineCustomSizeFields(prefix=''){
         <input type="number" data-param="${hKey}" value="${escapeHtml(settings[hKey] || '')}" placeholder="${escapeHtml(tr('smart.height'))}">
     </div>`;
 }
-/* GPT Image 系的 quality 分档（Grsai 文档 2026-11-20）：基础款只有 auto，-sunburst 才吃 xhigh/max。
+/* GPT Image 系的 quality 分档，对齐 alasano/gpt-image-playground 的 src/lib/models.ts：
+   2.5 / 2.6 系（flare 与 sunburst 一样）吃 xhigh/max，基础款只有 auto，-vip 保持四档。
    其它通道/模型不在表里，保持原来的四档。 */
 const GPT_IMAGE_QUALITY_OPTIONS = {
     'gpt-image-2': ['auto'],
     'gpt-image-2.5': ['auto'],
     'gpt-image-2.6': ['auto'],
     'gpt-image-2-vip': ['auto','low','medium','high'],
-    'gpt-image-2.5-flare': ['auto','low','medium','high'],
+    'gpt-image-2.5-flare': ['auto','low','medium','high','xhigh','max'],
     'gpt-image-2.5-sunburst': ['auto','low','medium','high','xhigh','max'],
-    'gpt-image-2.6-flare': ['auto','low','medium','high'],
-    'gpt-image-2.6-sunburst': ['auto','low','medium','high']
+    'gpt-image-2.6-flare': ['auto','low','medium','high','xhigh','max'],
+    'gpt-image-2.6-sunburst': ['auto','low','medium','high','xhigh','max']
 };
 function qualityOptionsForModel(model){
     return GPT_IMAGE_QUALITY_OPTIONS[String(model || '').trim().toLowerCase()] || ['auto','low','medium','high'];
