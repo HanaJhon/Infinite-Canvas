@@ -17174,6 +17174,10 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
     image_refs = [ref for ref in refs if ref not in mask_refs]
     image_request_mode = effective_image_request_mode(provider, model)
     is_grsai_nano = is_grsai_nano_provider(provider, model)
+    # SVG 是 Grsai gpt-image-2.6 的专属出图方式（图像模型出参考图 + 文本模型写 SVG），
+    # 别的通道收到 output_format=svg 只会 400；静默清空，别把用户的选择变成报错。
+    if output_format == "svg" and not (is_grsai_nano and is_grsai_gpt_image_model_name(model)):
+        output_format = ""
     request_timeout = httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0) if (is_gpt2 or is_apimart or is_grsai_nano or image_request_mode in {"openai-json", "openai-video-proxy", "openai-responses"}) else AI_REQUEST_TIMEOUT
     async with httpx.AsyncClient(timeout=request_timeout) as client:
         response = None

@@ -4720,6 +4720,10 @@ const GIF_CAPABLE_MODEL = /gpt-image-2\.6/i;
 const GIF_PROMPT_HINT = /gif|动图|动态图|循环动画|逐帧|动画/i;
 function outputFormatPayload(runSettings=settings, promptText=''){
     let value = normalizeOutputFormat(runSettings?.outputFormat);
+    // 换了模型（gpt-2.6 → nano-banana / gemini）后 settings 里可能还留着 gif/svg，
+    // 这里按「该模型允许的选项」再夹一次，避免把非法格式发给上游。
+    const allowed = outputFormatOptionsForModel(runSettings?.model);
+    if(!allowed.includes(value)) value = 'auto';
     if(value === 'auto' && GIF_CAPABLE_MODEL.test(String(runSettings?.model || '')) && GIF_PROMPT_HINT.test(String(promptText || ''))){
         value = 'gif';
     }

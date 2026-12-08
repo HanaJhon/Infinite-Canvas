@@ -426,6 +426,16 @@
                                 <option value="high" data-i18n="online.qualityHigh">高</option>
                             </select>
                         </label>
+                        <label id="formatField" class="size-field" style="display:none">
+                            <select id="formatSelect" class="size-select" onchange="setOutputFormat(this.value)" title="Format">
+                                <option value="auto" data-i18n="online.qualityAuto">自动</option>
+                                <option value="png">PNG</option>
+                                <option value="jpeg">JPG</option>
+                                <option value="webp">WEBP</option>
+                                <option value="gif">GIF</option>
+                                <option value="svg">SVG</option>
+                            </select>
+                        </label>
                         <label id="countField" class="size-field">
                             <select id="countSelect" class="size-select" onchange="setCount(this.value)" title="Count">
                                 <option value="1" selected>×1</option>
@@ -662,6 +672,7 @@
         let customWidth = '';
         let customHeight = '';
         let quality = 'auto';
+        let outputFormat = 'auto';   // 只有 GPT Image 系会用到；其它模型恒为 auto
         let outputCount = 1;
         let models = {gpt:'gpt-image-2', nano:'nano-banana-pro'};
         let allHistory = [], currentIndex = 0, currentResult = null, currentLightboxData = null, isLoading = false;
@@ -875,7 +886,37 @@
         function isGrsaiNanoModel(model = selectedModel){
             return String(model || '').trim().toLowerCase() === 'nano-banana-pro';
         }
+        /* 输出格式：GPT Image 专属参数。nano-banana / Gemini / 本地工作流一律不传，
+         * 免得把不认识的字段塞给上游。GIF 只有 2.6 系、SVG 只有 gpt-image-2.6（与后端
+         * grsai_gpt_output_format 的白名单保持一致）。 */
+        const GPT_IMAGE_NAME = /gpt-image/i;
+        function isGptImageModel(name){
+            return GPT_IMAGE_NAME.test(String(name || "").trim());
+        }
+        function outputFormatOptions(model){
+            const name = String(model || "").trim().toLowerCase();
+            if(!isGptImageModel(name)) return [];
+            const list = ['auto', 'png', 'jpeg', 'webp'];
+            if(/^gpt-image-2\.6/.test(name)) list.push('gif');
+            if(name === 'gpt-image-2.6') list.push('svg');
+            return list;
+        }
+        function syncOutputFormatField(){
+            const field = document.getElementById('formatField');
+            const select = document.getElementById('formatSelect');
+            const options = outputFormatOptions(selectedModel);
+            if(field) field.style.display = options.length ? '' : 'none';
+            // 换模型/换平台后旧值可能不合法（gpt-2.6 的 svg → nano-banana），必须落回自动
+            if(options.length && !options.includes(outputFormat)) outputFormat = 'auto';
+            if(!options.length) outputFormat = 'auto';
+            if(select){
+                select.value = outputFormat;
+                Array.from(select.options).forEach(opt => { opt.hidden = !options.includes(opt.value); });
+                if(select.id) syncSelectChips(select.id);
+            }
+        }
         function updateModelSpecificControls(){
+            syncOutputFormatField();
             const autoOption = document.getElementById('grsaiAutoRatioOption');
             if(!autoOption) return;
             const visible = isGrsaiNanoModel();
@@ -956,6 +997,7 @@
             refreshCreditBadge();
         }
         function setQuality(next){ quality = next || 'auto'; }
+        function setOutputFormat(next){ outputFormat = next || 'auto'; }
         function setCount(next){ outputCount = Math.max(1, Math.min(4, parseInt(next, 10) || 1)); refreshCreditBadge(); }
 
         // ── 生成按钮上的积分估算（真实单价来自 API 设置 → 模型积分额度）
@@ -1075,7 +1117,7 @@
         /* 通用：把任意原生 <select> 升级成模块化按钮。
          * select 仍是唯一状态源（隐藏），点按钮只改 value + 派发 change，
          * 因此原有 onchange handler / updateSizeUI 都不用改；新控件接入只要把 id 加进 SELECT_CHIP_IDS。 */
-        const SELECT_CHIP_IDS = ['providerSelect', 'modelSelect', 'qualitySelect', 'countSelect'];
+        const SELECT_CHIP_IDS = ['providerSelect', 'modelSelect', 'qualitySelect', 'formatSelect', 'countSelect'];
         function selectChipBox(selectId){
             const select = document.getElementById(selectId);
             if(!select) return null;
@@ -2700,6 +2742,8 @@
                     };
                 }
                 if(QUALITY_PROTOCOLS.has(providerProtocol(provider))) reqBody.quality = quality;
+                // GPT Image 系才传输出格式；model 用的是本次实际提交的模型，跟画布 settings 完全隔离
+                if(isGptImageModel(selectedModel) && outputFormat !== 'auto') reqBody.output_format = outputFormat;
                 const result = await fetch('/api/online-image', {
                     method:'POST', headers:{'Content-Type':'application/json'},
                     body:JSON.stringify(reqBody)
