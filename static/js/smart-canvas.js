@@ -4122,6 +4122,7 @@ function renderApiParams(){
         ${renderSizePickerControl('', true)}
         ${renderQualityControl()}
         ${renderOutputFormatControl()}
+        ${renderGifControls()}
         ${renderCountVisualControl()}
         ${isJimengProviderId(settings.provider_id) ? renderJimengUpscaleControl() : ''}
     `;
@@ -4729,6 +4730,42 @@ function outputFormatPayload(runSettings=settings, promptText=''){
         value = 'gif';
     }
     return value === 'auto' ? '' : value;
+}
+/* GIF 帧数 / 每帧时长：上游固定 9 帧 × 200ms（2026-12-09 实测），没有这两个参数，
+   只能在本地用 Pillow 重排。只有「明确选了 GIF 且模型支持 GIF」才出现、才发送。 */
+const GIF_FRAME_OPTIONS = [0, 2, 3, 4, 5, 6, 9];
+const GIF_DELAY_OPTIONS = [0, 50, 100, 200, 400, 800, 1500];
+function gifControlActive(runSettings=settings){
+    // 只给 GPT 2.6 系：nano / gemini 的输出格式是原样透传，不该冒出帧数/时长
+    return normalizeOutputFormat(runSettings?.outputFormat) === 'gif'
+        && GIF_CAPABLE_MODEL.test(String(runSettings?.model || ''));
+}
+function gifFramesForRun(runSettings=settings){
+    if(!gifControlActive(runSettings)) return 0;
+    const n = Math.round(Number(runSettings?.gifFrames || 0));
+    return n >= 2 && n <= 9 ? n : 0;
+}
+function gifDelayForRun(runSettings=settings){
+    if(!gifControlActive(runSettings)) return 0;
+    const n = Math.round(Number(runSettings?.gifDelay || 0));
+    return n >= 20 && n <= 2000 ? n : 0;
+}
+function renderGifControls(){
+    if(!gifControlActive(settings)) return '';
+    const frames = gifFramesForRun(settings);
+    const delay = gifDelayForRun(settings);
+    const autoLabel = escapeHtml(tr('smart.formatAuto') || '自动');
+    const pill = (icon, text, title, param, options, current, suffix) => `<div class="smart-control gif-control">
+        <button class="smart-pill" type="button" title="${escapeAttr(title)}"><i data-lucide="${icon}"></i><span>${escapeHtml(text)}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
+        <div class="smart-popover compact-popover">
+            <div class="smart-popover-title">${escapeHtml(title)}</div>
+            <div class="seg-row">
+                ${options.map(v => `<button type="button" class="${v === current ? 'active' : ''}" data-smart-param="${param}" data-smart-value="${v}">${v ? escapeHtml(v + suffix) : autoLabel}</button>`).join('')}
+            </div>
+        </div>
+    </div>`;
+    return pill('film', frames ? `${frames} 帧` : (tr('smart.formatAuto') || '自动'), tr('smart.gifFrames') || 'GIF 帧数', 'gifFrames', GIF_FRAME_OPTIONS, frames, ' 帧')
+        + pill('timer', delay ? `${delay} ms` : (tr('smart.formatAuto') || '自动'), tr('smart.gifDelay') || '每帧时长', 'gifDelay', GIF_DELAY_OPTIONS, delay, ' ms');
 }
 function renderOutputFormatControl(){
     const options = outputFormatOptionsForModel(settings.model);
@@ -5401,7 +5438,7 @@ function smartComfyRandomValue(field){
 // 影响单价的参数：改了就要重算运行键上的预估积分（老板 m22414）
 const CREDIT_PRICE_KEYS = new Set(['provider_id','model','videoProvider','videoModel','count','duration','videoDuration','resolution','videoResolution','msgenModel','msCustomModel','engine','apiKind']);
 function setDynamicSetting(key, value){
-    const numericKeys = new Set(['count','width','height','videoDuration','enhanceStrength','enhanceUpscaleRes','editUpscaleRes','customRatioWidth','customRatioHeight','customWidth','customHeight','msCustomRatioWidth','msCustomRatioHeight','msCustomWidth','msCustomHeight']);
+    const numericKeys = new Set(['count','width','height','videoDuration','gifFrames','gifDelay','enhanceStrength','enhanceUpscaleRes','editUpscaleRes','customRatioWidth','customRatioHeight','customWidth','customHeight','msCustomRatioWidth','msCustomRatioHeight','msCustomWidth','msCustomHeight']);
     const layoutKeys = new Set(['provider_id','model','resolution','ratio','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoAspect','videoResolution','comfyMode','comfyWorkflow','quality','outputFormat','count','enhanceUpscaleRes','editUpscaleRes','jimengUpscaleRes','rhConfigKey','rhPayment','rhInstanceType']);
     settings[key] = numericKeys.has(key) && value !== '' ? Number(value) : value;
     if(key === 'provider_id') settings.model = '';
@@ -24861,6 +24898,9 @@ async function runApiGeneration(prompt, refs, runSettings=settings, options={}){
         resolution:['1k','2k','4k'].includes(runSettings.resolution) ? runSettings.resolution : '',
         quality:runSettings.quality || 'auto',
         output_format:outputFormatPayload(runSettings, prompt),
+        // 节奏参数只跟着本次的 GIF 走；png/svg/静图一个都不许带
+        gif_frames:gifFramesForRun(runSettings),
+        gif_delay_ms:gifDelayForRun(runSettings),
         n:1,
         reference_images:inpaint ? inpaintReferenceImages(inpaint, refs, _refMax) : imageRefsOnly(refs).slice(0, _refMax)
     };

@@ -4600,6 +4600,8 @@ class ChatRequest(BaseModel):
     provider: str = "comfly"
     ms_model: str = ""
     output_format: str = ""   # 留空=跟随上游默认；gif 等由后端按模型+提示词自动兜底
+    gif_frames: int = 0       # GIF 帧数；0=跟随上游（实测 9 帧）
+    gif_delay_ms: int = 0     # GIF 每帧时长(ms)；0=跟随上游（实测 200ms）
     rewind_message_id: str = ""   # 回溯编辑：先丢掉这条 user 消息及其之后的全部消息，再重新提问
     reasoning_effort: str = ""   # 思考强度：空/auto=跟随模型默认；minimal/low/medium/high 透传上游
 
@@ -16361,6 +16363,64 @@ def grsai_gpt_output_format(model, output_format):
         return "svg"
     return ""
 
+# GIF 节奏重排（2026-12-09 实测上游：960×960、固定 9 帧 × 200ms）。
+# 🚨 上游没有帧数/时长参数，只能在本地用 Pillow 重新编码：
+#    帧数只能往下取（均匀抽帧，多要就是重复帧，骗人），时长 20–2000ms。
+GIF_FRAME_LIMIT = 9
+GIF_DELAY_MIN_MS = 20
+GIF_DELAY_MAX_MS = 2000
+
+def gif_retime_needed(frames, delay_ms):
+    try:
+        return bool(int(frames or 0) or int(delay_ms or 0))
+    except (TypeError, ValueError):
+        return False
+
+def retime_gif_file(url, frames=0, delay_ms=0):
+    """按用户要求重排 GIF 帧数与每帧时长，返回新文件 url（失败原样返回）。"""
+    try:
+        path = output_file_from_url(url)
+        if not path or not os.path.exists(path):
+            return url
+        with Image.open(path) as im:
+            if str(im.format or "").upper() != "GIF":
+                return url
+            total = int(getattr(im, "n_frames", 1) or 1)
+            if total <= 1:
+                return url
+            try:
+                want = int(frames or 0)
+            except (TypeError, ValueError):
+                want = 0
+            want = total if want <= 0 else max(2, min(want, min(total, GIF_FRAME_LIMIT)))
+            try:
+                delay = int(delay_ms or 0)
+            except (TypeError, ValueError):
+                delay = 0
+            if delay:
+                delay = max(GIF_DELAY_MIN_MS, min(delay, GIF_DELAY_MAX_MS))
+            if want == total and not delay:
+                return url
+            # 均匀抽帧：want 帧覆盖整段动画（首帧必留）
+            picks = sorted({int(i * total / want) for i in range(want)})
+            seq = []
+            for index in picks:
+                im.seek(index)
+                seq.append(im.convert("RGBA"))
+            base_delay = int(im.info.get("duration") or 200)
+        duration = delay or base_delay
+        stem = os.path.splitext(os.path.basename(path))[0]
+        name = f"{stem}_f{len(seq)}d{duration}.gif"
+        out_path = os.path.join(os.path.dirname(path), name)
+        seq[0].save(out_path, save_all=True, append_images=seq[1:], duration=duration,
+                    loop=0, disposal=2, optimize=False)
+        clean = str(url).split("?", 1)[0]
+        print(f"[gif] 重排 {total} 帧 → {len(seq)} 帧 × {duration}ms：{name}")
+        return clean[:clean.rindex("/") + 1] + urllib.parse.quote(name)
+    except Exception as exc:
+        print(f"[gif] 重排帧失败（保留上游原图）：{exc}; url={url}")
+        return url
+
 def grsai_gpt_aspect_ratio(aspect_ratio, size, model):
     """像素档模型（vip/flare/sunburst）必须发像素值；其余保持比例白名单那套。"""
     if not grsai_gpt_pixel_only_model(model):
@@ -21437,10 +21497,14 @@ async def build_online_image_result(payload: OnlineImageRequest):
             image_items = [image_data]
         local_urls = []
         local_items = []
+        _gif_retime = gif_retime_needed(payload.gif_frames, payload.gif_delay_ms)
         for item in image_items:
             local_url = await save_ai_image_to_output(item, prefix="online_")
             if not local_url:
                 continue
+            if _gif_retime:
+                local_url = await asyncio.to_thread(
+                    retime_gif_file, local_url, payload.gif_frames, payload.gif_delay_ms)
             if inpaint:
                 # 回贴失败不致命：退化成「只给出局部重绘结果」，总比整个任务失败好
                 merged_url = await compose_inpaint_result(inpaint, local_url)

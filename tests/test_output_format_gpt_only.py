@@ -78,8 +78,40 @@ def test_backend_svg_only_for_grsai_26():
     assert 'GRSAI_GPT_GIF_MODELS = {"gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"}' in src
 
 
+def test_gif_rhythm_params_gated_by_format_and_model():
+    """GIF 帧数/时长：选了 GIF 且模型认 GIF 才发；png/svg/nano 一个字段都不许带。"""
+    block = canvas_block()
+    script = block + """
+const cases = [
+  [{model:'gpt-image-2.6-flare', outputFormat:'gif', gifFrames:'4', gifDelay:'400'}, 4, 400],
+  [{model:'gpt-image-2.6-flare', outputFormat:'png', gifFrames:'4', gifDelay:'400'}, 0, 0],
+  [{model:'nano-banana-pro', outputFormat:'gif', gifFrames:'4', gifDelay:'400'}, 0, 0],
+  [{model:'gpt-image-2.5-sunburst', outputFormat:'gif', gifFrames:'4', gifDelay:'400'}, 0, 0],
+  [{model:'gpt-image-2.6-flare', outputFormat:'gif', gifFrames:'20', gifDelay:'5'}, 0, 0],
+];
+const bad = cases.filter(([s, frames, delay]) =>
+  gifFramesForRun(s) !== frames || gifDelayForRun(s) !== delay);
+const visible = cases.map(([s]) => gifControlActive(s));
+console.log(JSON.stringify({bad: bad.length, visible}));
+if (bad.length) process.exit(1);
+"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT)
+    assert out.returncode == 0, f"画布 GIF 节奏参数夹取失败：{out.stdout}{out.stderr}"
+    data = json.loads(out.stdout.strip().splitlines()[-1])
+    assert data["visible"] == [True, False, False, False, True], data["visible"]
+    html = read("static/online.html")
+    assert 'id="gifFramesSelect"' in html and 'id="gifDelaySelect"' in html
+    assert "const on = outputFormat === 'gif' && outputFormatOptions(selectedModel).includes('gif');" in html
+    assert "reqBody.gif_frames = gifFrames;" in html
+    src = read("main.py")
+    assert "gif_frames: int = 0" in src and "gif_delay_ms: int = 0" in src
+    assert "elif" not in src.split("GIF_FRAME_LIMIT = 9")[0][-40:]
+    assert "await asyncio.to_thread(" in src and "retime_gif_file" in src
+
+
 if __name__ == "__main__":
     test_canvas_payload_clamped_per_model()
     test_online_page_gates_format_by_model()
     test_backend_svg_only_for_grsai_26()
+    test_gif_rhythm_params_gated_by_format_and_model()
     print("OK output-format-gpt-only")

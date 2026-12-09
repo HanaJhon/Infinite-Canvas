@@ -128,6 +128,8 @@
         "smart.count": { zh: "生成数量", en: "Count" },
         "smart.qualityAuto": { zh: "自动", en: "Auto" },
         "smart.outputFormat": { zh: "输出格式", en: "Output format" },
+        "smart.gifFrames": { zh: "GIF 帧数", en: "GIF frames" },
+        "smart.gifDelay": { zh: "每帧时长", en: "Frame delay" },
         "smart.formatAuto": { zh: "自动", en: "Auto" },
         "smart.formatGif": { zh: "GIF 动图", en: "GIF animation" },
         "smart.qualityLow": { zh: "低", en: "Low" },

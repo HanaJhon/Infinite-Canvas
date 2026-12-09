@@ -67,6 +67,10 @@
         .size-row > .model-field, .size-row > .provider-field { grid-column:1/-1; }
         /* 输出格式（只有 GPT 系出现）整行放最后：质量/数量先各占半行，避免中间空一格 */
         .size-row > #formatField { grid-column:1/-1; }
+        /* GIF 帧数/时长：只有输出格式选 GIF 时才出现 */
+        .size-row > #gifFramesField, .size-row > #gifDelayField { grid-column:1/-1; }
+        #gifFramesSelectChips, #gifDelaySelectChips { grid-template-columns:repeat(4,minmax(0,1fr)); }
+        #gifFramesSelectChips .ratio-chip, #gifDelaySelectChips .ratio-chip { height:37px; font-size:12px; }
         #qualitySelectChips, #countSelectChips { grid-template-columns:repeat(2,minmax(0,1fr)); }
         #providerSelectChips .ratio-chip, #qualitySelectChips .ratio-chip, #countSelectChips .ratio-chip { height:37px; font-size:12px; }
         #modelSelectChips { grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); max-height:196px; overflow-y:auto; scrollbar-width:thin; }
@@ -448,6 +452,28 @@
                                 <option value="svg">SVG</option>
                             </select>
                         </label>
+                        <label id="gifFramesField" class="size-field" style="display:none">
+                            <select id="gifFramesSelect" class="size-select" onchange="setGifFrames(this.value)" title="GIF 帧数（上游单次最多 9 帧）">
+                                <option value="0" selected data-i18n="online.qualityAuto">自动</option>
+                                <option value="2">2 帧</option>
+                                <option value="3">3 帧</option>
+                                <option value="4">4 帧</option>
+                                <option value="5">5 帧</option>
+                                <option value="6">6 帧</option>
+                                <option value="9">9 帧</option>
+                            </select>
+                        </label>
+                        <label id="gifDelayField" class="size-field" style="display:none">
+                            <select id="gifDelaySelect" class="size-select" onchange="setGifDelay(this.value)" title="GIF 每帧时长">
+                                <option value="0" selected data-i18n="online.qualityAuto">自动</option>
+                                <option value="50">50 ms</option>
+                                <option value="100">100 ms</option>
+                                <option value="200">200 ms</option>
+                                <option value="400">400 ms</option>
+                                <option value="800">800 ms</option>
+                                <option value="1500">1500 ms</option>
+                            </select>
+                        </label>
                     </div>
                     <div class="control-label mt-1">
                         <i data-lucide="ruler" class="w-3.5 h-3.5"></i>
@@ -677,6 +703,8 @@
         let customHeight = '';
         let quality = 'auto';
         let outputFormat = 'auto';   // 只有 GPT Image 系会用到；其它模型恒为 auto
+        let gifFrames = 0;           // GIF 帧数：0=跟随上游（实测 9 帧）
+        let gifDelayMs = 0;          // GIF 每帧时长：0=跟随上游（实测 200ms）
         let outputCount = 1;
         let models = {gpt:'gpt-image-2', nano:'nano-banana-pro'};
         let allHistory = [], currentIndex = 0, currentResult = null, currentLightboxData = null, isLoading = false;
@@ -921,6 +949,7 @@
         }
         function updateModelSpecificControls(){
             syncOutputFormatField();
+            syncGifFields();
             const autoOption = document.getElementById('grsaiAutoRatioOption');
             if(!autoOption) return;
             const visible = isGrsaiNanoModel();
@@ -1013,7 +1042,26 @@
             refreshCreditBadge();
         }
         function setQuality(next){ quality = next || 'auto'; }
-        function setOutputFormat(next){ outputFormat = next || 'auto'; }
+        function setOutputFormat(next){ outputFormat = next || 'auto'; syncGifFields(); }
+        function setGifFrames(next){ gifFrames = Math.max(0, Math.min(9, parseInt(next, 10) || 0)); }
+        function setGifDelay(next){ gifDelayMs = Math.max(0, Math.min(2000, parseInt(next, 10) || 0)); }
+        /* 帧数/时长只在 GIF 下有意义：切走就清空，别把旧值留给下一次 png 请求 */
+        function syncGifFields(){
+            // 模型不支持 GIF 时（切到 nano/gemini 的残留态）也必须收起并清空
+            const on = outputFormat === 'gif' && outputFormatOptions(selectedModel).includes('gif');
+            const framesField = document.getElementById('gifFramesField');
+            const delayField = document.getElementById('gifDelayField');
+            if(framesField) framesField.style.display = on ? '' : 'none';
+            if(delayField) delayField.style.display = on ? '' : 'none';
+            if(!on){ gifFrames = 0; gifDelayMs = 0; }
+            const formatSelect = document.getElementById('formatSelect');
+            if(formatSelect) formatSelect.value = outputFormat;
+            syncSelectChips('formatSelect');   // 程序化改格式后 chip 高亮也要跟上
+            const framesSelect = document.getElementById('gifFramesSelect');
+            const delaySelect = document.getElementById('gifDelaySelect');
+            if(framesSelect){ framesSelect.value = String(gifFrames); syncSelectChips('gifFramesSelect'); }
+            if(delaySelect){ delaySelect.value = String(gifDelayMs); syncSelectChips('gifDelaySelect'); }
+        }
         function setCount(next){ outputCount = Math.max(1, Math.min(4, parseInt(next, 10) || 1)); refreshCreditBadge(); }
 
         // ── 生成按钮上的积分估算（真实单价来自 API 设置 → 模型积分额度）
@@ -1133,7 +1181,7 @@
         /* 通用：把任意原生 <select> 升级成模块化按钮。
          * select 仍是唯一状态源（隐藏），点按钮只改 value + 派发 change，
          * 因此原有 onchange handler / updateSizeUI 都不用改；新控件接入只要把 id 加进 SELECT_CHIP_IDS。 */
-        const SELECT_CHIP_IDS = ['providerSelect', 'modelSelect', 'qualitySelect', 'formatSelect', 'countSelect'];
+        const SELECT_CHIP_IDS = ['providerSelect', 'modelSelect', 'qualitySelect', 'formatSelect', 'gifFramesSelect', 'gifDelaySelect', 'countSelect'];
         function selectChipBox(selectId){
             const select = document.getElementById(selectId);
             if(!select) return null;
@@ -2761,6 +2809,11 @@
                 // GPT Image 系才传输出格式；model 用的是本次实际提交的模型，跟画布 settings 完全隔离
                 // 只发这个型号真正支持的档位（切模型后的残留值不许漏给上游）
             if(outputFormat !== 'auto' && outputFormatOptions(selectedModel).includes(outputFormat)) reqBody.output_format = outputFormat;
+            // GIF 节奏只跟着本次的 GIF 走，png/svg 一个字段都不许带
+            if(outputFormat === 'gif'){
+                if(gifFrames) reqBody.gif_frames = gifFrames;
+                if(gifDelayMs) reqBody.gif_delay_ms = gifDelayMs;
+            }
                 const result = await fetch('/api/online-image', {
                     method:'POST', headers:{'Content-Type':'application/json'},
                     body:JSON.stringify(reqBody)
