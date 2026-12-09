@@ -134,8 +134,14 @@ def test_advanced_controls_stay_discoverable():
                 "online.capComplexity", "online.capCompression"):
         assert key in read("static/js/i18n/studio.js"), key
 
+    # 格式=自动 时压缩质量必须可用（选值顺手切 JPG），不能被置灰挡死
+    assert "fmt === 'jpeg' || fmt === 'webp' || fmt === 'auto'" in online
+    assert "!['jpeg','webp'].includes(outputFormat)) setOutputFormat('jpeg')" in online
+
     canvas = read("static/js/smart-canvas.js")
     assert "' · 仅 JPG/WEBP'" in canvas
+    assert " · 选值自动切 JPG" in canvas
+    assert "normalizeOutputFormat(settings.outputFormat) === 'auto') settings.outputFormat = 'jpeg'" in canvas
     assert "disabled ? ' disabled' : ''" in canvas
     assert ".adv-row.is-off" in read("static/css/smart-canvas.css")
 

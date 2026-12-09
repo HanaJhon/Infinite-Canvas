@@ -19,7 +19,7 @@
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=1.4.6.1767196800"></script>
     <script src="/static/vendor/js/lucide.js?v=1.4.6.1767196800"></script>
     <script src="/static/js/theme.js?v=1.4.6.1794556649"></script>
-    <script src="/static/js/i18n.js?v=1.4.6.1796783159"></script>
+    <script src="/static/js/i18n.js?v=1.4.6.1796784020"></script>
     <script src="/static/js/image-preview.js?v=1.4.6.1767196800"></script>
     <script src="/static/js/history-bulk-manager.js?v=1.4.6.1767196800"></script>
     <script src="/static/js/credits-badge.js?v=1.4.6.1794031306"></script>
@@ -1099,13 +1099,18 @@
         function setBackground(next){ background = next || 'auto'; syncAdvancedFields(); }
         function setModeration(next){ moderation = next || 'auto'; refreshCreditBadge(); }
         function setComplexity(next){ complexity = next || 'auto'; refreshCreditBadge(); }
-        function setCompression(next){ outputCompression = next || 'auto'; refreshCreditBadge(); }
+        /* 压缩只对 jpeg/webp 有意义：选它就顺手把格式从「自动」改成 JPG，别让用户白选一趟 */
+        function setCompression(next){
+            outputCompression = next || 'auto';
+            if(outputCompression !== 'auto' && !['jpeg','webp'].includes(outputFormat)) setOutputFormat('jpeg');
+            syncAdvancedFields(); refreshCreditBadge();
+        }
         function onlineIs26(name){ return /^gpt-image-2\.6/.test(String(name || '').trim().toLowerCase()); }
         function syncAdvancedFields(){
             const isGpt = onlineIsGptImageModel(selectedModel);
             // transparent 只能配 png/webp；压缩只对 jpeg/webp 有意义；complexity 只有 2.6 系认
             const fmt = outputFormat;
-            const compOn = isGpt && (fmt === 'jpeg' || fmt === 'webp');
+            const compOn = isGpt && (fmt === 'jpeg' || fmt === 'webp' || fmt === 'auto');
             const cxOn = isGpt && onlineIs26(selectedModel);
             // 压缩质量：不适用时保留入口但置灰，用户才知道有这个参数（否则以为缺功能）
             const show = { bgField: isGpt, moderationField: isGpt, complexityField: cxOn, compressionField: isGpt };
@@ -1126,7 +1131,8 @@
             if(compSel){
                 compSel.disabled = !compOn;
                 const cap = document.getElementById('compressionSelectCap');
-                if(cap) cap.textContent = tr('online.capCompression') + (compOn ? '' : '（JPG/WEBP）');
+                const hint = compOn ? (fmt === 'auto' ? '（选值自动切 JPG）' : '') : '（仅 JPG/WEBP）';
+                if(cap) cap.textContent = tr('online.capCompression') + hint;
             }
         }
         function setCount(next){ outputCount = Math.max(1, Math.min(4, parseInt(next, 10) || 1)); refreshCreditBadge(); }

@@ -4798,7 +4798,9 @@ function gptAdvancedComplexity(runSettings=settings){
     return ['low','medium','high'].includes(v) ? v : 'auto';
 }
 function gptAdvancedCompression(runSettings=settings){
-    if(!['jpeg','webp'].includes(gptAdvancedFormat(runSettings))) return 'auto';
+    // 「自动」格式下也允许先选值：真正下发前会被 payload 夹回 jpeg/webp
+    const fmt = normalizeOutputFormat(runSettings?.outputFormat);
+    if(!['jpeg','webp','auto'].includes(fmt)) return 'auto';
     const v = String(runSettings?.outputCompression ?? '').trim();
     return GPT_ADV_COMPRESSIONS.some(([k]) => k === v) ? v : 'auto';
 }
@@ -4832,8 +4834,10 @@ function renderAdvancedControls(runSettings=settings){
         rows.push(row(tr('smart.advComplexity') || '复杂度', 'complexity', GPT_ADV_COMPLEXITIES, gptAdvancedComplexity(runSettings)));
     }
     // 压缩质量只对 jpeg/webp 有意义：不适用时仍列出但置灰，免得以为缺功能
-    const compOn = ['jpeg','webp'].includes(gptAdvancedFormat(runSettings));
-    rows.push(row((tr('smart.advCompression') || '压缩质量') + (compOn ? '' : ' · 仅 JPG/WEBP'),
+    const fmtRaw = normalizeOutputFormat(runSettings?.outputFormat);
+    const compOn = ['jpeg','webp','auto'].includes(fmtRaw);
+    const compHint = compOn ? (fmtRaw === 'auto' ? ' · 选值自动切 JPG' : '') : ' · 仅 JPG/WEBP';
+    rows.push(row((tr('smart.advCompression') || '压缩质量') + compHint,
                   'outputCompression', GPT_ADV_COMPRESSIONS, gptAdvancedCompression(runSettings), !compOn));
     // 胶囊上只显示非默认项，全默认就写「高级参数」
     const summary = [];
@@ -5538,6 +5542,8 @@ function setDynamicSetting(key, value){
         else if(!settings.ratio) settings.ratio = 'square';
     }
     if(key === 'ratio') applySourceRatioToSettings('');
+    // 选了压缩质量却没定格式：顺手切成 JPG，否则压缩值无处生效
+    if(key === 'outputCompression' && String(value) !== 'auto' && normalizeOutputFormat(settings.outputFormat) === 'auto') settings.outputFormat = 'jpeg';
     if(key === 'msResolution'){
         if(settings.msResolution === 'custom') settings.msRatio = '';
         else if(!settings.msRatio) settings.msRatio = 'square';
