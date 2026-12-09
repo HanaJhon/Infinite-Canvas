@@ -17300,6 +17300,12 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
     request_timeout = httpx.Timeout(connect=20.0, read=1800.0, write=120.0, pool=20.0) if (is_gpt2 or is_apimart or is_grsai_nano or image_request_mode in {"openai-json", "openai-video-proxy", "openai-responses"}) else AI_REQUEST_TIMEOUT
     async with httpx.AsyncClient(timeout=request_timeout) as client:
         response = None
+        # 🚨 OpenAI /images/edits 只允许一个 `image` 段；多张参考图必须用 `image[]` 数组语法。
+        #    2026-12-09 事故：这里之前每张都写 `image`，用户带 2 张以上参考图就 400
+        #    「Duplicate parameter: 'image'. You provided multiple values for this parameter」。
+        def multipart_image_field(index):
+            return "image" if index == 0 else "image[]"
+
         async def post_openai_edits(edit_files=None):
             data = {"model": model, "prompt": prompt, "size": size}
             if quality:
@@ -17489,6 +17495,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
             edit_failed_text = ""
             try:
                 first_ref_path = None
+                ref_index = 0
                 for ref in image_refs[:ONLINE_IMAGE_REFERENCE_MAX]:
                     ref_path, tmp_cleanup = prepare_reference_for_multipart(ref, max_size=1536)
                     if not ref_path:
@@ -17499,7 +17506,8 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                         temp_paths.append(tmp_cleanup)
                     fh = open(ref_path, "rb")
                     opened.append(fh)
-                    files.append(("image", (os.path.basename(ref_path), fh, content_type_for_path(ref_path))))
+                    files.append((multipart_image_field(ref_index), (os.path.basename(ref_path), fh, content_type_for_path(ref_path))))
+                    ref_index += 1
                 if mask_refs:
                     # 遮罩必须与基准图（第一张 image）同尺寸、且同时满足 alpha / 亮度两种约定，
                     # 否则上游要么报尺寸不匹配，要么当成「全图都可改」。

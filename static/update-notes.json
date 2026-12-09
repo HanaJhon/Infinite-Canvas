@@ -1,18 +1,16 @@
 {
-  "version": "1.4.8",
-  "updated_at": 1796800555,
+  "version": "1.4.9",
+  "updated_at": "2026-12-09 15:56",
   "items": [
     {
       "type": "fix",
-      "text": "紧急修复：1.4.7 的在线生图 / 画布生图会直接报错（'OnlineImageRequest' object has no attribute 'gif_frames'）。请求模型漏了 GIF 帧数与每帧时长两个字段，后处理却无条件读取，和 provider、模型、尺寸、网络都无关。已补字段，并加了静态检查防止同类漏字段再犯。"
+      "text": "修复：带 2 张以上参考图生图/编辑必定失败（上游报 Duplicate parameter: 'image'）",
+      "detail": "/images/edits 的 multipart 里只能有一个 image 段，其余参考图改用 image[] 数组语法。以前每张都写 image，所以只要参考图 ≥2 张就 400，局域网其他用户最容易踩到。"
     },
     {
       "type": "note",
-      "text": "升级建议：用 1.4.7 时任何一次生图都会失败，装到 1.4.7 的请立刻更新到 1.4.8。其它功能与 1.4.7 一致。"
-    },
-    {
-      "type": "fix",
-      "text": "内部：修正两处过时测试（2.6-flare 的 SVG 能力、参数 chip 的 DOM 模拟），测试不再是红的。"
+      "text": "如果你之前靠「一次只传 1 张参考图」绕过，现在可以一次多传了",
+      "detail": "画布和在线生图两条路径都修好了；参考图数量上限仍是 5 张。"
     }
   ]
 }
