@@ -122,6 +122,24 @@ def backend_advanced_block():
     return src[start:end]
 
 
+def test_advanced_controls_stay_discoverable():
+    """压缩质量对 png/gif 无效，但入口不能凭空消失（用户会以为功能缺失）。"""
+    online = read("static/online.html")
+    assert "data-caption=\"online.capCompression\"" in online
+    assert "chip-caption" in online
+    assert "compressionField: isGpt" in online          # 不再按格式整体隐藏
+    assert "compSel.disabled = !compOn" in online
+    for key in ("online.capQuality", "online.capCount", "online.capFormat",
+                "online.capBackground", "online.capModeration",
+                "online.capComplexity", "online.capCompression"):
+        assert key in read("static/js/i18n/studio.js"), key
+
+    canvas = read("static/js/smart-canvas.js")
+    assert "' · 仅 JPG/WEBP'" in canvas
+    assert "disabled ? ' disabled' : ''" in canvas
+    assert ".adv-row.is-off" in read("static/css/smart-canvas.css")
+
+
 def test_advanced_params_gated_by_model_and_format():
     """background / moderation / complexity / output_compression：只有 gpt 系认，且要跟格式搭得上。"""
     block = canvas_block()

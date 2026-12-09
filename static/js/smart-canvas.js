@@ -4819,10 +4819,10 @@ function gptAdvancedPayload(runSettings=settings){
 function renderAdvancedControls(runSettings=settings){
     if(!gptAdvancedCapable(runSettings)) return '';
     const autoLabel = escapeHtml(tr('smart.formatAuto') || '自动');
-    const row = (title, param, options, current) => `<div class="adv-row">
+    const row = (title, param, options, current, disabled=false) => `<div class="adv-row${disabled ? ' is-off' : ''}">
         <div class="adv-row-title">${escapeHtml(title)}</div>
         <div class="seg-row">
-            ${options.map(([v, labelKey]) => `<button type="button" class="${String(v) === String(current) ? 'active' : ''}" data-smart-param="${param}" data-smart-value="${escapeHtml(String(v))}">${v === 'auto' ? autoLabel : escapeHtml((labelKey && tr(labelKey)) || String(v))}</button>`).join('')}
+            ${options.map(([v, labelKey]) => `<button type="button" class="${String(v) === String(current) ? 'active' : ''}" data-smart-param="${param}" data-smart-value="${escapeHtml(String(v))}"${disabled ? ' disabled' : ''}>${v === 'auto' ? autoLabel : escapeHtml((labelKey && tr(labelKey)) || String(v))}</button>`).join('')}
         </div>
     </div>`;
     const rows = [];
@@ -4831,9 +4831,10 @@ function renderAdvancedControls(runSettings=settings){
     if(gptComplexityCapable(runSettings.model)){
         rows.push(row(tr('smart.advComplexity') || '复杂度', 'complexity', GPT_ADV_COMPLEXITIES, gptAdvancedComplexity(runSettings)));
     }
-    if(['jpeg','webp'].includes(gptAdvancedFormat(runSettings))){
-        rows.push(row(tr('smart.advCompression') || '压缩质量', 'outputCompression', GPT_ADV_COMPRESSIONS, gptAdvancedCompression(runSettings)));
-    }
+    // 压缩质量只对 jpeg/webp 有意义：不适用时仍列出但置灰，免得以为缺功能
+    const compOn = ['jpeg','webp'].includes(gptAdvancedFormat(runSettings));
+    rows.push(row((tr('smart.advCompression') || '压缩质量') + (compOn ? '' : ' · 仅 JPG/WEBP'),
+                  'outputCompression', GPT_ADV_COMPRESSIONS, gptAdvancedCompression(runSettings), !compOn));
     // 胶囊上只显示非默认项，全默认就写「高级参数」
     const summary = [];
     const bg = gptAdvancedBackground(runSettings);
