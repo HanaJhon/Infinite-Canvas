@@ -33,12 +33,13 @@ def test_canvas_payload_clamped_per_model():
     script = block + """
 const cases = [
   ['gpt-image-2.6', 'svg', '', 'svg'],
-  ['gpt-image-2', 'webp', '', ''],          // GPT 系只认 png/gif/svg，webp 会被夹掉
+  ['gpt-image-2', 'webp', '', 'webp'],       // 基础款也认 png/jpeg/webp（压缩质量靠它）
   ['gpt-image-2', 'gif', '', ''],            // 基础款不认 gif
   ['gpt-image-2.6-flare', 'gif', '', 'gif'],
   ['gpt-image-2.6-flare', 'svg', '', 'svg'],   // 2.6 系 gif 与 svg 都有
   ['gpt-image-2.6-sunburst', 'svg', '', 'svg'],
-  ['gpt-image-2.5-sunburst', 'gif', '', ''],   // 2.5 系两个都不认
+  ['gpt-image-2.5-sunburst', 'jpeg', '', 'jpeg'],
+  ['gpt-image-2.5-sunburst', 'gif', '', ''],   // 2.5 系 gif/svg 都不认
   ['gpt-image-2.5-sunburst', 'svg', '', ''],
   ['gpt-image-2.6', 'auto', '画个 gif 动图', 'gif'],   // 提示词兜底仍然生效
   ['nano-banana-pro', 'svg', '', ''],        // 换模型后的残留必须被夹掉
@@ -139,6 +140,9 @@ def test_advanced_controls_stay_discoverable():
     assert "!['jpeg','webp'].includes(outputFormat)) setOutputFormat('jpeg')" in online
 
     canvas = read("static/js/smart-canvas.js")
+    # 画布与在线生图的格式清单必须一致（GPT 系 png/jpeg/webp，2.6 系再加 gif/svg）
+    assert "const list = ['auto', 'png', 'jpeg', 'webp'];" in canvas
+    assert ".format-control .compact-popover { min-width:270px;" in read("static/css/smart-canvas.css")
     assert "' · 仅 JPG/WEBP'" in canvas
     assert " · 选值自动切 JPG" in canvas
     assert "normalizeOutputFormat(settings.outputFormat) === 'auto') settings.outputFormat = 'jpeg'" in canvas

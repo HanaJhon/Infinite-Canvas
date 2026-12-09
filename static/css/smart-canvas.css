@@ -1399,6 +1399,9 @@ html.studio-theme-dark .run-credit-badge { background:rgba(224,178,102,.18); col
 .adv-control .adv-row:first-of-type { margin-top:2px; }
 .adv-control .adv-row-title { font-size:11px; opacity:.62; letter-spacing:.02em; }
 .adv-control .seg-row { grid-template-columns:repeat(3, minmax(64px, 1fr)); gap:5px; }
+.format-control .compact-popover { min-width:270px; padding:10px; }
+.format-control .seg-row { grid-template-columns:repeat(3, minmax(74px, 1fr)); gap:5px; }
+.format-control .seg-row button { height:30px; font-size:12px; font-weight:600; overflow:visible; text-overflow:clip; }
 .adv-row.is-off { opacity:.45; }
 .adv-row.is-off .seg-row button { cursor:not-allowed; }
 .adv-control .seg-row button { height:28px; padding:0 8px; font-size:12px; font-weight:600; overflow:visible; text-overflow:clip; }
