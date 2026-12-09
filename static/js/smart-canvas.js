@@ -4123,6 +4123,7 @@ function renderApiParams(){
         ${renderQualityControl()}
         ${renderOutputFormatControl()}
         ${renderGifControls()}
+        ${renderAdvancedControls()}
         ${renderCountVisualControl()}
         ${isJimengProviderId(settings.provider_id) ? renderJimengUpscaleControl() : ''}
     `;
@@ -4766,6 +4767,89 @@ function renderGifControls(){
     </div>`;
     return pill('film', frames ? `${frames} 帧` : (tr('smart.formatAuto') || '自动'), tr('smart.gifFrames') || 'GIF 帧数', 'gifFrames', GIF_FRAME_OPTIONS, frames, ' 帧')
         + pill('timer', delay ? `${delay} ms` : (tr('smart.formatAuto') || '自动'), tr('smart.gifDelay') || '每帧时长', 'gifDelay', GIF_DELAY_OPTIONS, delay, ' ms');
+}
+// ── 高级参数（2026-12-09 对齐 gpt-image-playground）：background / moderation /
+//    complexity / output_compression。只有 gpt-image 系认；transparent 要 png/webp、
+//    压缩率只对 jpeg/webp 有意义、complexity 只有 2.6 系有。后端 grsai_gpt_advanced_params 会再筛一遍。
+const GPT_ADV_BACKGROUNDS = [['auto',null],['opaque','smart.advOpaque'],['transparent','smart.advTransparent']];
+const GPT_ADV_MODERATIONS = [['auto',null],['low','smart.advLow']];
+const GPT_ADV_COMPLEXITIES = [['auto',null],['low','smart.advLow'],['medium','smart.advMedium'],['high','smart.advHigh']];
+const GPT_ADV_COMPRESSIONS = [['auto',null],['95',null],['85',null],['70',null],['50',null]];
+function gptAdvancedCapable(runSettings=settings){
+    return /^gpt-image-/.test(String(runSettings?.model || '').trim().toLowerCase());
+}
+function gptComplexityCapable(model){
+    return /^gpt-image-2\.6/.test(String(model || '').trim().toLowerCase());
+}
+function gptAdvancedFormat(runSettings=settings){
+    const fmt = normalizeOutputFormat(runSettings?.outputFormat);
+    return fmt === 'auto' ? 'png' : fmt;
+}
+function gptAdvancedBackground(runSettings=settings){
+    const v = String(runSettings?.background || '').trim().toLowerCase();
+    return GPT_ADV_BACKGROUNDS.some(([k]) => k === v) ? v : 'auto';
+}
+function gptAdvancedModeration(runSettings=settings){
+    return String(runSettings?.moderation || '').trim().toLowerCase() === 'low' ? 'low' : 'auto';
+}
+function gptAdvancedComplexity(runSettings=settings){
+    if(!gptComplexityCapable(runSettings?.model)) return 'auto';
+    const v = String(runSettings?.complexity || '').trim().toLowerCase();
+    return ['low','medium','high'].includes(v) ? v : 'auto';
+}
+function gptAdvancedCompression(runSettings=settings){
+    if(!['jpeg','webp'].includes(gptAdvancedFormat(runSettings))) return 'auto';
+    const v = String(runSettings?.outputCompression ?? '').trim();
+    return GPT_ADV_COMPRESSIONS.some(([k]) => k === v) ? v : 'auto';
+}
+function gptAdvancedPayload(runSettings=settings){
+    if(!gptAdvancedCapable(runSettings)) return {};
+    const out = {};
+    const fmt = gptAdvancedFormat(runSettings);
+    const bg = gptAdvancedBackground(runSettings);
+    if(bg !== 'auto' && (bg !== 'transparent' || fmt === 'png' || fmt === 'webp')) out.background = bg;
+    const mod = gptAdvancedModeration(runSettings);
+    if(mod !== 'auto') out.moderation = mod;
+    const cx = gptAdvancedComplexity(runSettings);
+    if(cx !== 'auto') out.complexity = cx;
+    const comp = gptAdvancedCompression(runSettings);
+    if(comp !== 'auto') out.output_compression = Number(comp);
+    return out;
+}
+function renderAdvancedControls(runSettings=settings){
+    if(!gptAdvancedCapable(runSettings)) return '';
+    const autoLabel = escapeHtml(tr('smart.formatAuto') || '自动');
+    const row = (title, param, options, current) => `<div class="adv-row">
+        <div class="adv-row-title">${escapeHtml(title)}</div>
+        <div class="seg-row">
+            ${options.map(([v, labelKey]) => `<button type="button" class="${String(v) === String(current) ? 'active' : ''}" data-smart-param="${param}" data-smart-value="${escapeHtml(String(v))}">${v === 'auto' ? autoLabel : escapeHtml((labelKey && tr(labelKey)) || String(v))}</button>`).join('')}
+        </div>
+    </div>`;
+    const rows = [];
+    rows.push(row(tr('smart.advBackground') || '背景', 'background', GPT_ADV_BACKGROUNDS, gptAdvancedBackground(runSettings)));
+    rows.push(row(tr('smart.advModeration') || '审核', 'moderation', GPT_ADV_MODERATIONS, gptAdvancedModeration(runSettings)));
+    if(gptComplexityCapable(runSettings.model)){
+        rows.push(row(tr('smart.advComplexity') || '复杂度', 'complexity', GPT_ADV_COMPLEXITIES, gptAdvancedComplexity(runSettings)));
+    }
+    if(['jpeg','webp'].includes(gptAdvancedFormat(runSettings))){
+        rows.push(row(tr('smart.advCompression') || '压缩质量', 'outputCompression', GPT_ADV_COMPRESSIONS, gptAdvancedCompression(runSettings)));
+    }
+    // 胶囊上只显示非默认项，全默认就写「高级参数」
+    const summary = [];
+    const bg = gptAdvancedBackground(runSettings);
+    if(bg !== 'auto') summary.push(bg === 'transparent' ? (tr('smart.advTransparent') || '透明') : (tr('smart.advOpaque') || '不透明'));
+    if(gptAdvancedModeration(runSettings) === 'low') summary.push((tr('smart.advModeration') || '审核') + (tr('smart.advLow') || '低'));
+    const cx = gptAdvancedComplexity(runSettings);
+    if(cx !== 'auto') summary.push(cx === 'low' ? (tr('smart.advLow') || '低') : cx === 'medium' ? (tr('smart.advMedium') || '中') : (tr('smart.advHigh') || '高'));
+    const comp = gptAdvancedCompression(runSettings);
+    if(comp !== 'auto') summary.push(comp + '%');
+    return `<div class="smart-control adv-control">
+        <button class="smart-pill" type="button" title="${escapeAttr(tr('smart.advParams') || '高级参数')}"><i data-lucide="sliders-horizontal"></i><span>${escapeHtml(summary.join(' · ') || (tr('smart.advParams') || '高级参数'))}</span><i data-lucide="chevron-down" class="pill-caret"></i></button>
+        <div class="smart-popover compact-popover">
+            <div class="smart-popover-title">${escapeHtml(tr('smart.advParams') || '高级参数')}</div>
+            ${rows.join('')}
+        </div>
+    </div>`;
 }
 function renderOutputFormatControl(){
     const options = outputFormatOptionsForModel(settings.model);
@@ -5438,8 +5522,8 @@ function smartComfyRandomValue(field){
 // 影响单价的参数：改了就要重算运行键上的预估积分（老板 m22414）
 const CREDIT_PRICE_KEYS = new Set(['provider_id','model','videoProvider','videoModel','count','duration','videoDuration','resolution','videoResolution','msgenModel','msCustomModel','engine','apiKind']);
 function setDynamicSetting(key, value){
-    const numericKeys = new Set(['count','width','height','videoDuration','gifFrames','gifDelay','enhanceStrength','enhanceUpscaleRes','editUpscaleRes','customRatioWidth','customRatioHeight','customWidth','customHeight','msCustomRatioWidth','msCustomRatioHeight','msCustomWidth','msCustomHeight']);
-    const layoutKeys = new Set(['provider_id','model','resolution','ratio','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoAspect','videoResolution','comfyMode','comfyWorkflow','quality','outputFormat','count','enhanceUpscaleRes','editUpscaleRes','jimengUpscaleRes','rhConfigKey','rhPayment','rhInstanceType']);
+    const numericKeys = new Set(['count','width','height','videoDuration','gifFrames','gifDelay','outputCompression','enhanceStrength','enhanceUpscaleRes','editUpscaleRes','customRatioWidth','customRatioHeight','customWidth','customHeight','msCustomRatioWidth','msCustomRatioHeight','msCustomWidth','msCustomHeight']);
+    const layoutKeys = new Set(['provider_id','model','resolution','ratio','msgenModel','msCustomModel','msResolution','msRatio','videoProvider','videoModel','videoAspect','videoResolution','comfyMode','comfyWorkflow','quality','outputFormat','background','moderation','complexity','outputCompression','count','enhanceUpscaleRes','editUpscaleRes','jimengUpscaleRes','rhConfigKey','rhPayment','rhInstanceType']);
     settings[key] = numericKeys.has(key) && value !== '' ? Number(value) : value;
     if(key === 'provider_id') settings.model = '';
     if((key === 'provider_id' || key === 'model') && !isNanoBananaProAutoRatioModel(settings.model)) settings.ratio = settings.ratio === 'auto' ? 'square' : settings.ratio;
@@ -24901,6 +24985,8 @@ async function runApiGeneration(prompt, refs, runSettings=settings, options={}){
         // 节奏参数只跟着本次的 GIF 走；png/svg/静图一个都不许带
         gif_frames:gifFramesForRun(runSettings),
         gif_delay_ms:gifDelayForRun(runSettings),
+        // 高级参数只对 gpt-image 系生效，其它模型 payload 里一个字段都不出现
+        ...gptAdvancedPayload(runSettings),
         n:1,
         reference_images:inpaint ? inpaintReferenceImages(inpaint, refs, _refMax) : imageRefsOnly(refs).slice(0, _refMax)
     };

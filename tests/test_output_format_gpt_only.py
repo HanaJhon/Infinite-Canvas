@@ -9,6 +9,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -113,9 +114,87 @@ if (bad.length) process.exit(1);
     assert "await asyncio.to_thread(" in src and "retime_gif_file" in src
 
 
+def backend_advanced_block():
+    """抠出后端高级参数那一段（常量 + 两个函数），在隔离命名空间里直接求值。"""
+    src = read("main.py")
+    start = src.index("GPT_ADV_BACKGROUNDS = {")
+    end = src.index("# GIF 节奏重排", start)
+    return src[start:end]
+
+
+def test_advanced_params_gated_by_model_and_format():
+    """background / moderation / complexity / output_compression：只有 gpt 系认，且要跟格式搭得上。"""
+    block = canvas_block()
+    script = block + """
+const base = {model:'gpt-image-2.6-sunburst'};
+const cases = [
+  [Object.assign({}, base, {outputFormat:'png', background:'transparent'}), {background:'transparent'}],
+  [Object.assign({}, base, {outputFormat:'jpeg', background:'transparent'}), {}],      // jpeg 没有透明通道
+  [Object.assign({}, base, {outputFormat:'webp', background:'transparent'}), {background:'transparent'}],
+  [Object.assign({}, base, {outputFormat:'png', background:'opaque', moderation:'low'}), {background:'opaque', moderation:'low'}],
+  [Object.assign({}, base, {outputFormat:'jpeg', outputCompression:'85'}), {output_compression:85}],
+  [Object.assign({}, base, {outputFormat:'webp', outputCompression:'50'}), {output_compression:50}],
+  [Object.assign({}, base, {outputFormat:'png', outputCompression:'85'}), {}],         // png 无损，压缩率无意义
+  [Object.assign({}, base, {outputFormat:'png', complexity:'high'}), {complexity:'high'}],
+  [{model:'gpt-image-2.5-sunburst', outputFormat:'png', complexity:'high'}, {}],        // 只有 2.6 系有 complexity
+  [{model:'gpt-image-2', outputFormat:'png', background:'transparent', moderation:'low', complexity:'low'}, {background:'transparent', moderation:'low'}],
+  [{model:'nano-banana-pro', outputFormat:'png', background:'transparent', complexity:'high'}, {}],
+  [{model:'gemini-3-pro-image', outputFormat:'jpeg', outputCompression:'70'}, {}],
+];
+const bad = [];
+for(const [s, want] of cases){
+  const got = gptAdvancedPayload(s);
+  const ok = JSON.stringify(Object.entries(got).sort()) === JSON.stringify(Object.entries(want).sort());
+  if(!ok) bad.push({model:s.model, fmt:s.outputFormat, got, want});
+}
+console.log(JSON.stringify({bad}));
+if (bad.length) process.exit(1);
+"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT)
+    assert out.returncode == 0, f"画布高级参数夹取失败：{out.stdout}{out.stderr}"
+    data = json.loads(out.stdout.strip().splitlines()[-1])
+    assert not data["bad"], data["bad"]
+
+    # 后端同一套规矩（前端夹过一遍，后端必须再夹一遍）
+    code = ("import re\n"
+            "def is_grsai_gpt_image_model_name(model):\n"
+            "    name = str(model or '').strip().lower()\n"
+            "    return bool(name) and '/' not in name and name.startswith('gpt-image-')\n"
+            + backend_advanced_block())
+    script = code + """
+assert grsai_gpt_advanced_params('gpt-image-2.6-flare', 'jpeg', background='transparent') == {}
+assert grsai_gpt_advanced_params('gpt-image-2.6-flare', 'webp', background='transparent') == {'background': 'transparent'}
+assert grsai_gpt_advanced_params('gpt-image-2.6-flare', 'png', output_compression=85) == {}
+assert grsai_gpt_advanced_params('gpt-image-2.6-flare', 'jpeg', output_compression=85) == {'output_compression': 85}
+assert grsai_gpt_advanced_params('gpt-image-2.6-flare', 'jpeg', output_compression=150) == {}
+assert grsai_gpt_advanced_params('gpt-image-2.5-sunburst', 'png', complexity='high') == {}
+assert grsai_gpt_advanced_params('gpt-image-2.6-sunburst', 'png', complexity='high') == {'complexity': 'high'}
+assert grsai_gpt_advanced_params('nano-banana-pro', 'png', background='transparent', moderation='low') == {}
+assert grsai_gpt_advanced_params('gemini-3-pro-image', 'jpeg', output_compression=70) == {}
+print('backend advanced ok')
+"""
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=ROOT)
+    assert out.returncode == 0, f"后端高级参数夹取失败：{out.stdout}{out.stderr}"
+
+    html = read("static/online.html")
+    for fid in ('id="bgSelect"', 'id="moderationSelect"', 'id="complexitySelect"', 'id="compressionSelect"'):
+        assert fid in html, fid
+    assert "function syncAdvancedFields()" in html
+    assert "reqBody.output_compression = Number(outputCompression);" in html
+    assert "reqBody.background = background;" in html
+
+    src = read("main.py")
+    assert "background: str = \"\"" in src and "output_compression: int = -1" in src
+    assert "body.update(grsai_gpt_advanced_params(" in src
+    assert "extra_body.update(_adv)" in src
+    css = read("static/css/smart-canvas.css")
+    assert ".adv-control .seg-row { grid-template-columns:repeat(3" in css
+
+
 if __name__ == "__main__":
     test_canvas_payload_clamped_per_model()
     test_online_page_gates_format_by_model()
     test_backend_svg_only_for_grsai_26()
     test_gif_rhythm_params_gated_by_format_and_model()
+    test_advanced_params_gated_by_model_and_format()
     print("OK output-format-gpt-only")

@@ -4378,6 +4378,11 @@ class OnlineImageRequest(BaseModel):
     resolution_type: str = ""
     # 输出格式：留空=跟随上游默认（历史行为）；png/jpeg/webp/gif 会被透传给支持的上游
     output_format: str = ""
+    # 高级参数：仅 gpt-image 系生效，其它模型后端会直接丢掉
+    background: str = ""            # auto / opaque / transparent（transparent 需 png 或 webp）
+    moderation: str = ""            # auto / low
+    complexity: str = ""            # low / medium / high（只有 2.6 系认）
+    output_compression: int = -1    # 0–100，仅 jpeg / webp
     inpaint: Optional[InpaintMeta] = None
 
 class MidjourneySubmitRequest(BaseModel):
@@ -4602,6 +4607,10 @@ class ChatRequest(BaseModel):
     output_format: str = ""   # 留空=跟随上游默认；gif 等由后端按模型+提示词自动兜底
     gif_frames: int = 0       # GIF 帧数；0=跟随上游（实测 9 帧）
     gif_delay_ms: int = 0     # GIF 每帧时长(ms)；0=跟随上游（实测 200ms）
+    background: str = ""            # 高级参数：仅 gpt-image 系，见 grsai_gpt_advanced_params
+    moderation: str = ""
+    complexity: str = ""
+    output_compression: int = -1
     rewind_message_id: str = ""   # 回溯编辑：先丢掉这条 user 消息及其之后的全部消息，再重新提问
     reasoning_effort: str = ""   # 思考强度：空/auto=跟随模型默认；minimal/low/medium/high 透传上游
 
@@ -16363,6 +16372,47 @@ def grsai_gpt_output_format(model, output_format):
         return "svg"
     return ""
 
+# 高级参数（2026-12-09 对齐 alasano/gpt-image-playground）：background / moderation /
+# complexity / output_compression。实测上游（Grsai）会原样吃 OpenAI 的下划线命名：
+# 传 background:"transparent" 回来是真的透明 PNG（alpha 0–254）。
+# 只给 gpt-image 系；nano-banana / gemini 一个字段都不许带（它们不认，带上等于碰运气）。
+GPT_ADV_BACKGROUNDS = {"auto", "opaque", "transparent"}
+GPT_ADV_MODERATIONS = {"auto", "low"}
+GPT_ADV_COMPLEXITIES = {"low", "medium", "high"}
+# transparent 只能是 png/webp；jpeg 没有 alpha，gif/svg 走的是另一套渲染
+GPT_ADV_ALPHA_FORMATS = {"", "png", "webp"}
+
+def grsai_gpt_complexity_models(model):
+    """complexity 只有 2.6 系认（与 gpt-image-playground 的 MODEL_CAPABILITIES 一致）。"""
+    return bool(re.match(r"^gpt-image-2\.6", str(model or "").strip().lower()))
+
+def grsai_gpt_advanced_params(model, output_format="", background="", moderation="",
+                              complexity="", output_compression=-1):
+    """把四个高级参数按「模型认不认 + 和输出格式搭不搭」筛一遍，返回要并进请求体的字段。"""
+    if not is_grsai_gpt_image_model_name(model):
+        return {}
+    fmt = str(output_format or "").strip().lower()
+    out = {}
+    bg = str(background or "").strip().lower()
+    if bg in GPT_ADV_BACKGROUNDS:
+        # transparent 必须配 png/webp，否则上游直接报错或悄悄返回不透明图
+        if bg != "transparent" or fmt in GPT_ADV_ALPHA_FORMATS:
+            out["background"] = bg
+    mod = str(moderation or "").strip().lower()
+    if mod in GPT_ADV_MODERATIONS:
+        out["moderation"] = mod
+    # output_compression 只对 jpeg/webp 有意义（png 是无损，传了也白传）
+    try:
+        comp = int(output_compression)
+    except (TypeError, ValueError):
+        comp = -1
+    if 0 <= comp <= 100 and fmt in {"jpeg", "webp"}:
+        out["output_compression"] = comp
+    cx = str(complexity or "").strip().lower()
+    if cx in GPT_ADV_COMPLEXITIES and grsai_gpt_complexity_models(model):
+        out["complexity"] = cx
+    return out
+
 # GIF 节奏重排（2026-12-09 实测上游：960×960、固定 9 帧 × 200ms）。
 # 🚨 上游没有帧数/时长参数，只能在本地用 Pillow 重新编码：
 #    帧数只能往下取（均匀抽帧，多要就是重复帧，骗人），时长 20–2000ms。
@@ -17189,10 +17239,16 @@ async def generate_runninghub_video(payload, provider):
         local_urls = [await save_remote_video_to_output(url, prefix="rh_video_") for url in urls]
         return {"videos": local_urls, "task_id": task_id, "raw": result}
 
-async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", aspect_ratio="", resolution="", output_format=""):
+async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly",
+                        aspect_ratio="", resolution="", output_format="", advanced=None):
+    # advanced: gpt-image 系的高级参数（background / moderation / complexity / output_compression），
+    # 不含这几样或不是 gpt 模型时会被 grsai_gpt_advanced_params 整个丢掉
     provider = get_api_provider(provider_id)
     # 输出格式归一化：gif/webp 等动画或无损格式由上游决定是否支持，这里只做透传，不做本地限制
     output_format = str(output_format or "").strip().lower().lstrip(".")
+    # 高级参数（background/moderation/complexity/output_compression）：只有 gpt-image 系认，
+    # 且要跟输出格式搭得上（transparent 配 png/webp、compression 配 jpeg/webp）。
+    _adv = grsai_gpt_advanced_params(model, output_format, **(advanced or {}))
     if output_format == "jpg":
         output_format = "jpeg"
     if output_format not in {"png", "jpeg", "webp", "gif", "svg"}:
@@ -17247,6 +17303,8 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 data["quality"] = quality
             if output_format:
                 data["output_format"] = output_format
+            # multipart 只收字符串
+            data.update({k: str(v) for k, v in _adv.items()})
             return await client.post(
                 edit_url,
                 headers=api_headers(json_body=False, provider=provider, model=model),
@@ -17277,6 +17335,13 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 _grsai_format = grsai_gpt_output_format(model, output_format)
                 if _grsai_format:
                     body["outputFormat"] = _grsai_format
+                body.update(grsai_gpt_advanced_params(
+                    model, _grsai_format,
+                    background=advanced.get("background", ""),
+                    moderation=advanced.get("moderation", ""),
+                    complexity=advanced.get("complexity", ""),
+                    output_compression=advanced.get("output_compression", -1),
+                ))
             grsai_url = provider_endpoint_url(provider, "image_generation_endpoint", "/v1/api/generate")
             _grsai_t0 = time.monotonic()
             response = await client.post(
@@ -17377,6 +17442,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
             extra_body = {"response_format": "url"}
             if output_format:
                 extra_body["output_format"] = output_format
+            extra_body.update(_adv)
             if image_refs:
                 _ojson_refs = image_refs[:ONLINE_IMAGE_REFERENCE_MAX]
                 extra_body["image"] = [reference_to_data_url(ref, max_size=ref_image_max_size(len(_ojson_refs))) for ref in _ojson_refs]
@@ -17406,6 +17472,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 body["quality"] = quality
             if output_format:
                 body["output_format"] = output_format
+            body.update(_adv)
             response = await client.post(gen_url, headers=api_headers(provider=provider, model=model), json=body)
             if response.status_code >= 400 and images_api_unsupported(response):
                 response = await post_openai_edits()
@@ -17498,6 +17565,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 body["output_format"] = output_format
             if quality:
                 body["quality"] = quality
+            body.update(_adv)
             response = await client.post(
                 gen_url,
                 headers=api_headers(provider=provider, model=model),
@@ -21482,6 +21550,8 @@ async def build_online_image_result(payload: OnlineImageRequest):
                     image_data, raw_item = await generate_ai_image(
                         payload.prompt, request_size, payload.quality, model, image_refs, provider["id"],
                         request_aspect, payload.resolution, payload.output_format,
+                        {"background": payload.background, "moderation": payload.moderation,
+                         "complexity": payload.complexity, "output_compression": payload.output_compression},
                     )
                     break
                 except httpx.HTTPStatusError:
