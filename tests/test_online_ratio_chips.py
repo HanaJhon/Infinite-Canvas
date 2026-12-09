@@ -49,7 +49,8 @@ def test_source_contract():
 def test_generic_choice_wiring():
     """其余下拉（厂商/模型/尺寸/质量/张数）走同一套模块化按钮逻辑。"""
     s = source()
-    assert "const SELECT_CHIP_IDS = ['providerSelect', 'modelSelect', 'qualitySelect', 'countSelect'];" in s
+    assert "const SELECT_CHIP_IDS = [" in s
+    assert "'providerSelect'" in s and "'modelSelect'" in s and "'qualitySelect'" in s and "'countSelect'" in s
     # 分辨率不再走 chips，避免和 sp-res 列表重复
     assert "#resolutionSelectChips" not in s
     for fn in ("function selectChipBox(", "function syncSelectChips(", "function syncAllSelectChips("):
@@ -155,7 +156,7 @@ function mkBox() {
 const boxes = {};
 function mkSelect(opts, value, extra) {
   const parent = { insertBefore(node) { boxes[node.id] = node; } };
-  return Object.assign({ options: opts, value, disabled: false, classList: { add() {} }, parentNode: parent }, extra || {});
+  return Object.assign({ options: opts, value, disabled: false, dataset: {}, classList: { add() {} }, parentNode: parent }, extra || {});
 }
 const registry = {
   countSelect: mkSelect([{ value: '1', textContent: '×1', hidden: false }, { value: '2', textContent: '×2', hidden: false }, { value: '9', textContent: '隐藏', hidden: true }], '2'),

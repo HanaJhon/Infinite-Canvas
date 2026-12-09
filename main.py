@@ -4383,6 +4383,9 @@ class OnlineImageRequest(BaseModel):
     moderation: str = ""            # auto / low
     complexity: str = ""            # low / medium / high（只有 2.6 系认）
     output_compression: int = -1    # 0–100，仅 jpeg / webp
+    # GIF 节奏：0=跟随上游（实测 9 帧 / 200ms），非 0 由本机重编码
+    gif_frames: int = 0
+    gif_delay_ms: int = 0
     inpaint: Optional[InpaintMeta] = None
 
 class MidjourneySubmitRequest(BaseModel):

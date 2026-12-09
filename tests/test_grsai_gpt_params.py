@@ -36,7 +36,8 @@ def test_output_format():
     check("gif 仅 2.6 系", main.grsai_gpt_output_format("gpt-image-2.6", "gif"), "gif")
     check("2.5 不给 gif", main.grsai_gpt_output_format("gpt-image-2.5", "gif"), "")
     check("svg 仅 2.6", main.grsai_gpt_output_format("gpt-image-2.6", "svg"), "svg")
-    check("2.6-flare 不给 svg", main.grsai_gpt_output_format("gpt-image-2.6-flare", "svg"), "")
+    # 2.6 系（含 flare/sunburst）与 playground 口径一致：gif/svg 都支持
+    check("2.6-flare 给 svg", main.grsai_gpt_output_format("gpt-image-2.6-flare", "svg"), "svg")
 
 
 def test_aspect_ratio():
