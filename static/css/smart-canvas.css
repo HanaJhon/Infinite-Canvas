@@ -1390,6 +1390,10 @@ html.studio-theme-dark .run-credit-badge { background:rgba(224,178,102,.18); col
 .theme-dark .model-list::-webkit-scrollbar-thumb,.theme-dark .direct-picker-col::-webkit-scrollbar-thumb { background:rgba(148,163,184,.32); background-clip:content-box; }
 .theme-dark .model-list::-webkit-scrollbar-thumb:hover,.theme-dark .direct-picker-col::-webkit-scrollbar-thumb:hover { background:rgba(203,213,225,.54); background-clip:content-box; }
 .compact-popover { min-width:184px; }
+/* GIF 帧数 / 每帧时长：7 个档位挤 184px 会被截成「50 …」，单独放宽一档（2026-12-09 老板：ms 单位看不见了） */
+.gif-control .compact-popover { min-width:268px; padding:10px; }
+.gif-control .seg-row { grid-template-columns:repeat(3, minmax(72px, 1fr)); gap:5px; }
+.gif-control .seg-row button { height:30px; padding:0 8px; font-size:12px; font-weight:600; overflow:visible; text-overflow:clip; }
 .rh-picker-popover { min-width:220px; max-width:min(330px, calc(100vw - 40px)); padding:9px; border-radius:14px; }
 .rh-picker-popover .smart-popover-title { margin-bottom:7px; }
 .rh-config-list,.rh-param-list { max-height:210px; gap:3px; padding-right:5px; scrollbar-width:thin; scrollbar-color:rgba(148,163,184,.42) transparent; }

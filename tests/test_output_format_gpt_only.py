@@ -103,6 +103,10 @@ if (bad.length) process.exit(1);
     assert 'id="gifFramesSelect"' in html and 'id="gifDelaySelect"' in html
     assert "const on = outputFormat === 'gif' && outputFormatOptions(selectedModel).includes('gif');" in html
     assert "reqBody.gif_frames = gifFrames;" in html
+    css = read("static/css/smart-canvas.css")
+    # 184px 的 compact-popover 会把「1500 ms」截成「150 …」⇒ GIF 弹层单独放宽成 3 列
+    assert ".gif-control .seg-row { grid-template-columns:repeat(3" in css
+    assert ".gif-control .compact-popover { min-width:268px;" in css
     src = read("main.py")
     assert "gif_frames: int = 0" in src and "gif_delay_ms: int = 0" in src
     assert "elif" not in src.split("GIF_FRAME_LIMIT = 9")[0][-40:]
