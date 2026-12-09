@@ -121,6 +121,8 @@
         .ratio-icon.r-custom { width:19px; height:19px; border-radius:3px; border-style:dashed; }
         .ratio-icon.r-custom::after { content:"+"; position:absolute; left:50%; top:50%; transform:translate(-50%, -52%); font-size:10px; line-height:1; font-weight:700; }
         .size-custom { display:none; background:#fff; }
+        .size-hint { margin-top:6px; font-size:11px; line-height:1.45; color:#94a3b8; }
+        .size-hint.bad { color:#dc2626; font-weight:600; }
         .size-field.custom .size-custom { display:block; }
         .size-pair { display:none; grid-template-columns:1fr 1fr; gap:6px; }
         .size-field.custom .size-pair { display:grid; }
@@ -553,6 +555,7 @@
                                 <input id="sizeCustomHeight" class="size-custom" type="number" min="64" step="64" placeholder="高度" data-i18n-placeholder="online.height" oninput="setCustomSize()">
                                 <button id="fitImageSizeBtn" class="size-fit-btn" type="button" onclick="fitCustomSizeToImage(event)">适配图片</button>
                             </div>
+                            <div id="customSizeHint" class="size-hint"></div>
                         </div>
                         <select id="resolutionSelect" class="size-select" hidden>
                             <option value="1k" selected>1K</option>
@@ -1224,6 +1227,33 @@
             const h = Number(customHeight);
             return w > 0 && h > 0 ? `${Math.round(w)}x${Math.round(h)}` : '';
         }
+        /* GPT Image 自定义尺寸口径：16 的倍数 / 单边 ≤3840 / 长边比 ≤3:1 / 65.5 万–829 万像素 */
+        const GPT_SIZE_STEP = 16, GPT_SIZE_MAX_SIDE = 3840, GPT_SIZE_MIN_PIXELS = 655360, GPT_SIZE_MAX_PIXELS = 8294400;
+        function onlineCustomSizeIssue(width, height){
+            const w = Math.round(Number(width) || 0);
+            const h = Math.round(Number(height) || 0);
+            if(!w || !h) return '';
+            if(w % GPT_SIZE_STEP || h % GPT_SIZE_STEP) return tr('online.sizeStep16');
+            const long = Math.max(w, h), short = Math.min(w, h);
+            if(long > GPT_SIZE_MAX_SIDE) return tr('online.sizeMaxSide');
+            if(long / short > 3) return tr('online.sizeAspect3');
+            const px = w * h;
+            if(px < GPT_SIZE_MIN_PIXELS) return tr('online.sizeTooSmall');
+            if(px > GPT_SIZE_MAX_PIXELS) return tr('online.sizeTooLarge');
+            return '';
+        }
+        /* 非 GPT 模型走原逻辑，不做任何提示 */
+        function syncCustomSizeHint(){
+            const hint = document.getElementById('customSizeHint');
+            if(!hint) return '';
+            const applicable = isGptImageModel(selectedModel) && resolution === 'custom';
+            const w = Number(customWidth), h = Number(customHeight);
+            if(!applicable || !w || !h){ hint.textContent = ''; hint.className = 'size-hint'; return ''; }
+            const issue = onlineCustomSizeIssue(w, h);
+            hint.textContent = issue || tr('online.sizeRule');
+            hint.className = 'size-hint' + (issue ? ' bad' : '');
+            return issue;
+        }
         function getImageDimensions(src){
             return new Promise((resolve, reject) => {
                 const img = new Image();
@@ -1389,6 +1419,7 @@
             resolution = 'custom';
             ratio = '';
             updateSizeUI();
+            syncCustomSizeHint();
         }
 
         function setResolution(next){
@@ -1518,6 +1549,7 @@
             renderResRows();
             renderAutoHint();
             updateResolutionUI();
+            syncCustomSizeHint();
         }
 
         function updateResolutionUI(){}
@@ -2832,6 +2864,10 @@
         async function submitImage(){
             const basePrompt = document.getElementById('promptInput').value.trim();
             if(!basePrompt){ alert(tr('online.promptRequired')); return; }
+            if(isGptImageModel(selectedModel) && resolution === 'custom'){
+                const issue = onlineCustomSizeIssue(customWidth, customHeight);
+                if(issue){ syncCustomSizeHint(); alert(issue); return; }
+            }
             const btn = document.getElementById('genBtn'), loader = document.getElementById('loader'), placeholder = document.getElementById('placeholder'), out = document.getElementById('outputImg'), dl = document.getElementById('downloadBtn');
             btn.disabled = true; placeholder.classList.add('hidden'); out.classList.add('hidden'); dl.classList.add('hidden'); loader.classList.remove('hidden');
             try {

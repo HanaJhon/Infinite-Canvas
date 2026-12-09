@@ -4640,6 +4640,7 @@ function renderSizePickerControl(prefix='', includeSource=false){
                 <div class="size-custom-box">
                     <div class="size-custom-title">自定义分辨率</div>
                     <div class="size-custom-row"><input type="number" data-param="${wKey}" value="${escapeHtml(settings[wKey] || '')}" placeholder="宽度"><span>×</span><input type="number" data-param="${hKey}" value="${escapeHtml(settings[hKey] || '')}" placeholder="高度"></div>
+                    ${gptCustomSizeHintHtml(prefix)}
                 </div>
             </div>` : ''}
         </div>
@@ -4701,6 +4702,39 @@ function renderQualityControl(){
     </div>`;
 }
 // 输出格式：auto=不传（跟随上游默认）；png/jpeg/webp/gif/svg 透传给支持的上游
+/* GPT Image 自定义尺寸的官方口径（同 alasano/gpt-image-playground）：
+   宽高都是 16 的倍数、单边 ≤3840、长边:短边 ≤3:1、总像素 65.5 万–829 万。 */
+const GPT_CUSTOM_SIZE_STEP = 16;
+const GPT_CUSTOM_SIZE_MAX_SIDE = 3840;
+const GPT_CUSTOM_SIZE_MIN_PIXELS = 655360;
+const GPT_CUSTOM_SIZE_MAX_PIXELS = 8294400;
+function gptSizeCustomApplicable(model){
+    return /^gpt-image-/i.test(String(model || '').trim());
+}
+function gptCustomSizeIssue(width, height){
+    const w = Math.round(Number(width) || 0);
+    const h = Math.round(Number(height) || 0);
+    if(!w || !h) return '';
+    if(w % GPT_CUSTOM_SIZE_STEP || h % GPT_CUSTOM_SIZE_STEP) return tr('smart.sizeStep16') || '宽高都要是 16 的倍数';
+    const long = Math.max(w, h), short = Math.min(w, h);
+    if(long > GPT_CUSTOM_SIZE_MAX_SIDE) return tr('smart.sizeMaxSide') || '单边最长 3840';
+    if(long / short > 3) return tr('smart.sizeAspect3') || '长边不能超过短边的 3 倍';
+    const px = w * h;
+    if(px < GPT_CUSTOM_SIZE_MIN_PIXELS) return tr('smart.sizeTooSmall') || '像素太少了（最少 65.5 万）';
+    if(px > GPT_CUSTOM_SIZE_MAX_PIXELS) return tr('smart.sizeTooLarge') || '像素太多了（最多 829 万）';
+    return '';
+}
+function gptCustomSizeHintHtml(prefix=''){
+    if(!gptSizeCustomApplicable(settings.model)) return '';
+    const wKey = prefix ? `${prefix}CustomWidth` : 'customWidth';
+    const hKey = prefix ? `${prefix}CustomHeight` : 'customHeight';
+    const w = settings[wKey], h = settings[hKey];
+    if(!(Number(w) > 0 && Number(h) > 0)) return '';
+    const issue = gptCustomSizeIssue(w, h);
+    return issue
+        ? `<div class="size-custom-hint bad">${escapeHtml(issue)}</div>`
+        : `<div class="size-custom-hint">${escapeHtml(tr('smart.sizeRule') || '16 的倍数 · 单边 ≤3840 · 长边比 ≤3:1')}</div>`;
+}
 const OUTPUT_FORMAT_VALUES = ['auto', 'png', 'jpeg', 'webp', 'gif'];
 /* GPT Image 系：png/jpeg/webp 都认（jpeg/webp 才能带压缩质量，实测上游真的回 JPEG/WEBP），
    gif 与 svg 只给 2.6 系（2.6 / 2.6-flare / 2.6-sunburst）。口径同 alasano/gpt-image-playground
@@ -24691,6 +24725,10 @@ function runSmartCascadeFromLoop(loopId){
 }
 async function runGeneration(){
     const node = selectedNode();
+    if(node && gptSizeCustomApplicable(settings.model) && settings.resolution === 'custom'){
+        const issue = gptCustomSizeIssue(settings.customWidth, settings.customHeight);
+        if(issue){ toast(issue); return; }
+    }
     if(node?.type === 'smart-minimax') return runMinimaxNode(node.id);
     if(node?.type === 'smart-3d') return run3DNode(node.id);
     if(node?.type === 'smart-hy3d') return runHy3dNode(node.id);
