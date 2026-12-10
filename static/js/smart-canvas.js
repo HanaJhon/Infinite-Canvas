@@ -13248,7 +13248,6 @@ function smartNodeToolbarHtml(node){
         //    而不是灰掉 —— 灰按钮点不动又不知道为啥，比没有更烦人。
         ...(splitLayersGptGateOpen() ? [{key:'splitLayers', icon:'layers', label:tr('smart.splitLayersAction'), enabled:canEditImage}] : []),
         // nano-banana-3 官方图层拆分（一次出背景 + 多层透明前景），与上面的 GPT 拆分图层无关
-        ...(isNanoBanana3Model(settings.model) ? [{key:'nb3SplitLayers', icon:'layers', label:tr('smart.nb3SplitLayers') || '拆分为图层', enabled:canEditImage}] : []),
         ...(jimengImageProviderId() ? [{key:'upscale', icon:'maximize-2', label:tr('smart.jimengUpscaleAction'), enabled:canEditImage}] : []),
         {key:'download', icon:'download', label:'下载', enabled:true}
     ];
