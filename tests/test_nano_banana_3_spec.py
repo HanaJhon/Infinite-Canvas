@@ -113,7 +113,30 @@ def run_node_check():
     return json.loads(res.stdout.strip().splitlines()[-1])
 
 
+def check_provider_resolution():
+    """拆分只带模型时，必须落到 image_models 里真的有这个模型的通道。"""
+    import sys
+    sys.path.insert(0, ROOT)
+    import main as app
+    providers = [
+        {"id": "ep_gem", "name": "AizzzGemini", "enabled": True,
+         "image_models": ["gemini-3-pro-image-preview"], "protocol": "gemini"},
+        {"id": "ep_grsai", "name": "Grsai", "enabled": True,
+         "image_models": ["nano-banana-3", "nano-banana-2.1"], "protocol": "openai"},
+    ]
+    real = app.load_api_providers
+    app.load_api_providers = lambda: [dict(p) for p in providers]
+    try:
+        assert app.resolve_image_provider_id_for_model("nano-banana-3", "") == "ep_grsai"
+        assert app.resolve_image_provider_id_for_model("nano-banana-3", "ep_gem") == "ep_grsai"
+        assert app.resolve_image_provider_id_for_model("gemini-3-pro-image-preview", "") == "ep_gem"
+        assert app.resolve_image_provider_id_for_model("unknown-model", "ep_gem") == "ep_gem"
+    finally:
+        app.load_api_providers = real
+
+
 def main():
+    check_provider_resolution()
     out = run_node_check()
 
     # 1) 表与官方逐格一致（两处副本：画布 + 在线生图）

@@ -1915,6 +1915,27 @@ def get_api_provider(provider_id="comfly"):
         raise HTTPException(status_code=400, detail=f"API 平台已禁用：{provider.get('name') or target}")
     return provider
 
+def resolve_image_provider_id_for_model(model: str, preferred_id: str = "") -> str:
+    """按模型补齐通道：优先用调用方指定的，其次找 image_models 里带这个模型的。
+
+    画布侧不一定知道自己该走哪条通道（settings.provider_id 可能为空），
+    直接回退 primary 会把 nano-banana-3 这种只在 Grsai 上的模型打到别的通道，
+    结果就是请求挂在无关通道上、上游日志里看不见这条任务。
+    """
+    model = str(model or "").strip()
+    want = str(preferred_id or "").strip().lower()
+    providers = [p for p in load_api_providers() if p.get("enabled", True)]
+    if want:
+        for p in providers:
+            if str(p.get("id") or "").lower() == want and model in (p.get("image_models") or []):
+                return p["id"]
+    for p in providers:
+        if model and model in (p.get("image_models") or []):
+            return p["id"]
+    if want and any(str(p.get("id") or "").lower() == want for p in providers):
+        return want
+    return get_primary_provider_id(providers)
+
 def get_api_provider_exact(provider_id: str):
     providers = load_api_providers()
     target = (provider_id or "").strip().lower()
@@ -21784,7 +21805,7 @@ async def nano_banana_3_split_layers(req: NanoBanana3SplitLayersRequest):
     image, raw = await generate_ai_image(
         prompt, "", "high", req.model,
         reference_images=reference_images,
-        provider_id=req.provider_id,
+        provider_id=resolve_image_provider_id_for_model(req.model, req.provider_id),
         resolution=req.resolution,
         advanced={"background": "transparent"},
     )
