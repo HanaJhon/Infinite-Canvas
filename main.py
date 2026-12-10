@@ -21792,6 +21792,19 @@ def nano_banana_3_collect_image_urls(payload):
     walk(payload)
     return urls
 
+def nb3_split_trace(provider_id: str, req, note: str) -> None:
+    """图层拆分出问题时留一行取证：不算日志系统，只写 output/nb3_split.log。"""
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output", "nb3_split.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} provider={provider_id} "
+                f"model={getattr(req, 'model', '')} res={getattr(req, 'resolution', '')} {note}\n")
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except Exception:
+        pass
+
+
 @app.post("/api/nano-banana-3/split-layers")
 async def nano_banana_3_split_layers(req: NanoBanana3SplitLayersRequest):
     """nano-banana-3 专属：一次生成返回「背景底图 + 多个透明前景层」。"""
@@ -21800,15 +21813,28 @@ async def nano_banana_3_split_layers(req: NanoBanana3SplitLayersRequest):
     source = str(req.image_url or "").strip()
     if not source:
         raise HTTPException(status_code=400, detail="缺少要拆分的图片")
+    # 画布上有些图存的是 http://127.0.0.1:3000/assets/x.png：上游云端取不到本机地址，
+    # 去掉 origin 让它走本地文件转 data URL
+    _parsed = urllib.parse.urlsplit(source)
+    if _parsed.scheme in {"http", "https"} and _parsed.hostname in {"127.0.0.1", "localhost", "0.0.0.0"}:
+        source = _parsed.path or source
     prompt = (str(req.prompt or "").strip() + "\n\n" if str(req.prompt or "").strip() else "") + NB3_LAYER_SPLIT_PROMPT
     reference_images = [{"url": source, "name": "layer_source.png", "kind": "image"}]
-    image, raw = await generate_ai_image(
-        prompt, "", "high", req.model,
-        reference_images=reference_images,
-        provider_id=resolve_image_provider_id_for_model(req.model, req.provider_id),
-        resolution=req.resolution,
-        advanced={"background": "transparent"},
-    )
+    provider_id = resolve_image_provider_id_for_model(req.model, req.provider_id)
+    try:
+        image, raw = await generate_ai_image(
+            prompt, "", "high", req.model,
+            reference_images=reference_images,
+            provider_id=provider_id,
+            resolution=req.resolution,
+            advanced={"background": "transparent"},
+        )
+    except HTTPException as exc:
+        nb3_split_trace(provider_id, req, f"fail {exc.status_code}: {exc.detail}")
+        raise
+    except Exception as exc:  # noqa: BLE001 - 统一留给上层 500，但要留下取证
+        nb3_split_trace(provider_id, req, f"crash {type(exc).__name__}: {exc}")
+        raise
     urls = nano_banana_3_collect_image_urls(raw)
     if not urls and isinstance(image, dict) and image.get("value"):
         urls = [image["value"]]
