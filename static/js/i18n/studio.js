@@ -112,7 +112,6 @@
         "online.capGifFrames": { zh: "帧数", en: "Frames" },
         "online.capGifDelay": { zh: "每帧时长", en: "Frame delay" },
         "online.capBackground": { zh: "背景", en: "Background" },
-        "online.splitBgTransparent": { zh: "透明背景", en: "Transparent" },
         "online.capModeration": { zh: "审核", en: "Moderation" },
         "online.capComplexity": { zh: "复杂度", en: "Complexity" },
         "online.capCompression": { zh: "压缩质量", en: "Compression" },

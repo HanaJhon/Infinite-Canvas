@@ -196,11 +196,6 @@ def main():
     # 只在「nano-banana-3 + 有参考图」时出现；模型/参考图变化都要重判
     assert "onlineIsNano3Model(selectedModel) && !!onlineFirstRefImage()" in online_page
     assert 'try { syncOnlineSplitBtn(); } catch(e) {}' in online_page
-    # NB3 在在线页也要能看到「格式/背景」：格式固定 PNG（只读档位），背景=透明走提示词
-    assert "if(onlineIsNano3Model(name)) return ['png'];" in online_page
-    assert 'id="nb3BgField"' in online_page and 'nb3Background' in online_page
-    assert "背景必须透明（PNG，无任何背景）。" in online_page
-    assert "outputFormat = options.includes('auto') ? 'auto' : options[0];" in online_page
     # 顶部菜单不再挂 NB3 入口，只在运行按钮左边留「主体拆分」
     assert "key:'nb3SplitLayers'" not in canvas
     i18n_src = io.open(os.path.join(ROOT, "static", "js", "i18n", "smart-canvas.js"), encoding="utf-8").read()

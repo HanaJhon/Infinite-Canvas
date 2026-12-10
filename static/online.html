@@ -455,12 +455,6 @@
                                 <option value="svg">SVG</option>
                             </select>
                         </label>
-                        <label id="nb3BgField" class="size-field" style="display:none">
-                            <select id="nb3BgSelect" class="size-select" data-caption="online.capBackground" onchange="setNb3Background(this.value)" title="透明背景：nano-banana-3 靠提示词实现，输出固定 PNG">
-                                <option value="auto" selected data-i18n="online.qualityAuto">自动</option>
-                                <option value="transparent" data-i18n="online.splitBgTransparent">透明背景</option>
-                            </select>
-                        </label>
                         <label id="gifFramesField" class="size-field" style="display:none">
                             <select id="gifFramesSelect" class="size-select" data-caption="online.capGifFrames" onchange="setGifFrames(this.value)" title="GIF 帧数（上游单次最多 9 帧）">
                                 <option value="0" selected data-i18n="online.qualityAuto">自动</option>
@@ -1005,8 +999,6 @@
         }
         function outputFormatOptions(model){
             const name = String(model || "").trim().toLowerCase();
-            // nano-banana-3 上游只吐 PNG（透明背景也必须 PNG），给一个只读档位，别让它显示成「没有这个参数」
-            if(onlineIsNano3Model(name)) return ['png'];
             if(!isGptImageModel(name)) return [];
             const list = ['auto', 'png', 'jpeg', 'webp'];
             // gif / svg 都只给 2.6 系（2.5 系上游不认，口径同 gpt-image-playground 的模型能力表）
@@ -1019,8 +1011,7 @@
             const options = outputFormatOptions(selectedModel);
             if(field) field.style.display = options.length ? '' : 'none';
             // 换模型/换平台后旧值可能不合法（gpt-2.6 的 svg → nano-banana），必须落回自动
-            // 只有单一合法档（如 nano-banana-3 固定 png）时不能再退回 auto，否则下拉值不合法
-            if(options.length && !options.includes(outputFormat)) outputFormat = options.includes('auto') ? 'auto' : options[0];
+            if(options.length && !options.includes(outputFormat)) outputFormat = 'auto';
             if(!options.length) outputFormat = 'auto';
             if(select){
                 select.value = outputFormat;
@@ -1028,18 +1019,8 @@
                 if(select.id) syncSelectChips(select.id);
             }
         }
-        let nb3Background = 'auto';
-        function setNb3Background(v){ nb3Background = v === 'transparent' ? 'transparent' : 'auto'; }
         function updateModelSpecificControls(){
             try { syncOnlineSplitBtn(); } catch(e) {}
-            const bgField = document.getElementById('nb3BgField');
-            const bgSelect = document.getElementById('nb3BgSelect');
-            const nb3 = onlineIsNano3Model(selectedModel);
-            if(bgField) bgField.style.display = nb3 ? '' : 'none';
-            if(bgSelect && nb3){
-                bgSelect.value = nb3Background;
-                if(bgSelect.id) syncSelectChips(bgSelect.id);
-            }
             syncOutputFormatField();
             syncGifFields();
             const autoOption = document.getElementById('grsaiAutoRatioOption');
@@ -3003,7 +2984,6 @@
                         prompt = `${stylePromptPrefix(selectedStyle)}\n${basePrompt}`;
                     }
                 }
-                if(onlineIsNano3Model(selectedModel) && nb3Background === 'transparent') prompt += '\n背景必须透明（PNG，无任何背景）。';
                 const reqBody = {
                     prompt,
                     provider_id:provider,
