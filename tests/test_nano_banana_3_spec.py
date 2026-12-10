@@ -148,14 +148,24 @@ def main():
     assert not backend.is_nano_banana_3_model("nano-banana-2.1")
     assert not backend.is_nano_banana_3_model("nano-banana/nano-banana-3")
     assert backend.grsai_image_size("8k", "", "nano-banana-3") == "8K"
-    assert backend.grsai_image_size("8k", "", "nano-banana-2.1") == "1K"
+    assert backend.grsai_image_size("8k", "", "nano-banana-2.1") == "4K"
+    # 8K 按通道关：Grsai 渠道没 8K（渠道公告），其他通道按官方保留
+    grsai = {"id": "grsai", "name": "Grsai", "base_url": "https://grsai.dakka.com.cn"}
+    assert backend.provider_is_grsai_channel(grsai)
+    assert backend.grsai_image_size("8k", "", "nano-banana-3", grsai) == "4K"
+    assert backend.grsai_image_size("8k", "", "nano-banana-3", {"name": "官方", "base_url": "https://generativelanguage.googleapis.com"}) == "8K"
+    assert backend.grsai_thinking_level("nano-banana-3") == "high"
+    assert backend.grsai_thinking_level("nano-banana-2.1") == ""
     assert backend.grsai_aspect_ratio("1:8", "", "nano-banana-3") == "1:8"
     assert backend.grsai_aspect_ratio("1:8", "", "nano-banana-pro") != "1:8"
 
     # 6) 两个前端的 8K 选项都只对 NB3 放开
     canvas = io.open(os.path.join(ROOT, "static", "js", "smart-canvas.js"), encoding="utf-8").read()
-    assert "isNanoBanana3Model(settings.model)" in canvas
-    assert "onlineIsNano3Model(model) ? ['1k', '2k', '4k', '8k']" in online
+    assert "nanoBanana3Has8k()" in canvas and "providerIsGrsaiChannel" in canvas
+    # NB3 只开放「背景=透明」这一行，拆分图层入口也放给 NB3
+    assert "const nb3Only = isNanoBanana3Model(runSettings?.model);" in canvas
+    assert "if(isNanoBanana3Model(settings.model)) return true;" in canvas
+    assert "onlineNano3Has8k(model) ? ['1k', '2k', '4k', '8k']" in online
     # 默认模型就是 NB3 时，分辨率行也要随之重画（renderProviderControls 直接改 selectedModel）
     assert "if(typeof renderResRows === 'function') renderResRows();" in online
 

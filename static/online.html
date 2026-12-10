@@ -887,9 +887,16 @@
             if(!raw || raw.includes('/')) return false;
             return /^nano-banana-3/.test(raw) || /^gemini-nano-banana-3/.test(raw);
         }
+        /* 8K 只跟通道有关：Grsai 的 nano-banana-3 公告渠道不支持 8K，官方文档有 4 档。 */
+        function onlineProviderIsGrsai(providerId){
+            const p = providerById(providerId || provider) || {};
+            const hay = `${p.name || ''} ${p.base_url || ''} ${p.id || ''}`.toLowerCase();
+            return /grsai/.test(hay);
+        }
+        function onlineNano3Has8k(model){ return onlineIsNano3Model(model) && !onlineProviderIsGrsai(); }
         function onlineResKeys(model){
             if(onlineIsGptBaseModel(model)) return ['1k'];
-            return onlineIsNano3Model(model) ? ['1k', '2k', '4k', '8k'] : ['1k', '2k', '4k'];
+            return onlineNano3Has8k(model) ? ['1k', '2k', '4k', '8k'] : ['1k', '2k', '4k'];
         }
         function onlineOfficialSize(ratioKey, res, model){
             const ratioValue = ONLINE_RATIO_VALUES[ratioKey]
@@ -1499,7 +1506,7 @@
 
         // 该模型不支持的档位也列出来（置灰），否则列表突然只剩一行，看着像功能坏了。
         const ONLINE_RES_ALL = ['1k','2k','4k'];
-        function onlineResAll(model){ return onlineIsNano3Model(model) ? ['1k','2k','4k','8k'] : ONLINE_RES_ALL; }
+        function onlineResAll(model){ return onlineNano3Has8k(model) ? ['1k','2k','4k','8k'] : ONLINE_RES_ALL; }
         function renderResRows(){
             const box = document.getElementById('resRows');
             if(!box) return;

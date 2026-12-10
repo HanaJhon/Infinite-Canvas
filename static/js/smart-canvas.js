@@ -1299,6 +1299,20 @@ function isNanoBanana3Model(model){
     if(!name || name.includes('/')) return false;
     return name.startsWith('nano-banana-3') || name.startsWith('gemini-nano-banana-3');
 }
+// 🚨 8K 只跟「通道」有关：Grsai 的 nano-banana-3 公告写明渠道不支持 8K，官方文档却有 4 档。
+//    所以判定 = 模型是 NB3 且通道不是 Grsai，别把 8K 一刀切给所有通道、也别一刀切掉。
+function providerIsGrsaiChannel(providerId){
+    const id = providerId || settings.provider_id;
+    let p = null;
+    try { p = (typeof apiProviderById === 'function' ? apiProviderById(id) : null); } catch(e) {}
+    if(!p){
+        try { p = imageProviders().find(x => x.id === id); } catch(e) {}
+    }
+    const hay = `${(p && (p.name || '')) || ''} ${(p && (p.base_url || '')) || ''}`.toLowerCase();
+    return /grsai/.test(hay) || String(id || '').toLowerCase() === 'grsai';
+}
+function nanoBanana3Has8k(){ return isNanoBanana3Model(settings.model) && !providerIsGrsaiChannel(); }
+
 // 兼容旧名：原先只认 nano-banana-pro，导致 2.1 / 2 / fast 都拿不到 auto 比例选项。
 function isNanoBananaProAutoRatioModel(model){
     return isNanoBananaAutoRatioModel(model);
@@ -4020,6 +4034,8 @@ function normalizeApiSizeSettings(prefix=''){
     /* 8K 只属于 nano-banana-3：切到别的模型后残留的 8k 必须落回 4k，
        否则会拿一个上游不认的档位去请求（Grsai 那边 imageSize 只有 1K/2K/4K）。 */
     if(settings[resKey] === '8k' && !isNanoBanana3Model(settings.model)) settings[resKey] = '4k';
+    // 切到 Grsai 通道后 8K 用不了，直接落回 4K，免得把 8K 发给渠道被静默降级
+    if(settings[resKey] === '8k' && !nanoBanana3Has8k()) settings[resKey] = '4k';
     if(settings[resKey] === 'auto' && !settings[ratioKey]) settings[ratioKey] = 'square';
 }
 async function ensureComfyWorkflow(name){
@@ -4405,7 +4421,7 @@ function renderSizeControls(prefix='', includeSource=false){
         ['custom', tr('canvas.custom') || '自定义']
     ];
     /* 8K 只有 nano-banana-3 有（官方 1K/2K/4K/8K）；别的模型列出来也选不动。 */
-    const extraRes = (!prefix && isNanoBanana3Model(settings.model)) ? ['8k'] : [];
+    const extraRes = (!prefix && nanoBanana3Has8k()) ? ['8k'] : [];
     const resolutionOptions = (!prefix && settings.engine === 'api') ? ['auto','1k','2k','4k',...extraRes,'custom'] : ['1k','2k','4k',...extraRes,'custom'];
     return `<select data-param="${resKey}">
             ${resolutionOptions.map(v => optionHtml(v, v === 'auto' ? '自动' : (v === 'custom' ? (tr('canvas.custom') || '自定义') : v.toUpperCase()), settings[resKey] || (prefix ? '1k' : defaultSmartApiResolution(settings.model)))).join('')}
@@ -4615,7 +4631,7 @@ function renderSizePickerControl(prefix='', includeSource=false){
     /* gpt-image-2 / 2.5 / 2.6 官方只有一档尺寸（无 2K/4K）⇒ 别把它们列出来让老板选了没用。 */
     const baseModelOnly = !prefix && settings.engine === 'api' && isGptImageBaseModel(settings.model);
     const options = ((!prefix && settings.engine === 'api') ? ['auto','1k','2k','4k'] : ['1k','2k','4k'])
-        .concat((!prefix && isNanoBanana3Model(settings.model)) ? ['8k'] : [])
+        .concat((!prefix && nanoBanana3Has8k()) ? ['8k'] : [])
         .filter(v => !baseModelOnly || v === 'auto' || v === '1k');
     const currentRes = settings[resKey] || ((!prefix && settings.engine === 'api') ? defaultSmartApiResolution(settings.model) : '1k');
     const currentRatio = settings[ratioKey] || 'square';
@@ -4875,6 +4891,11 @@ function gptAdvancedCompression(runSettings=settings){
     return GPT_ADV_COMPRESSIONS.some(([k]) => k === v) ? v : 'auto';
 }
 function gptAdvancedPayload(runSettings=settings){
+    // nano-banana-3（Grsai 公告 2026-12-10）：图层拆分/透明背景都是提示词驱动，透明只出 PNG，
+    // 所以这里只透传 background=transparent，其余 gpt-image 专属参数一律不发。
+    if(isNanoBanana3Model(runSettings?.model)){
+        return gptAdvancedBackground(runSettings) === 'transparent' ? { background: 'transparent' } : {};
+    }
     if(!gptAdvancedCapable(runSettings)) return {};
     const out = {};
     const fmt = gptAdvancedFormat(runSettings);
@@ -4889,7 +4910,8 @@ function gptAdvancedPayload(runSettings=settings){
     return out;
 }
 function renderAdvancedControls(runSettings=settings){
-    if(!gptAdvancedCapable(runSettings)) return '';
+    const nb3Only = isNanoBanana3Model(runSettings?.model);
+    if(!gptAdvancedCapable(runSettings) && !nb3Only) return '';
     const autoLabel = escapeHtml(tr('smart.formatAuto') || '自动');
     const row = (title, param, options, current, disabled=false) => `<div class="adv-row${disabled ? ' is-off' : ''}">
         <div class="adv-row-title">${escapeHtml(title)}</div>
@@ -4898,17 +4920,24 @@ function renderAdvancedControls(runSettings=settings){
         </div>
     </div>`;
     const rows = [];
-    rows.push(row(tr('smart.advBackground') || '背景', 'background', GPT_ADV_BACKGROUNDS, gptAdvancedBackground(runSettings)));
-    rows.push(row(tr('smart.advModeration') || '审核', 'moderation', GPT_ADV_MODERATIONS, gptAdvancedModeration(runSettings)));
-    if(gptComplexityCapable(runSettings.model)){
-        rows.push(row(tr('smart.advComplexity') || '复杂度', 'complexity', GPT_ADV_COMPLEXITIES, gptAdvancedComplexity(runSettings)));
+    if(nb3Only){
+        // nano-banana-3 的透明背景是「提示词 + 仅 PNG」，没有 opaque / 审核 / 复杂度可调
+        rows.push(row(tr('smart.advBackground') || '背景', 'background',
+                      [['auto', null], ['transparent', 'smart.advTransparent']],
+                      gptAdvancedBackground(runSettings)));
+    } else {
+        rows.push(row(tr('smart.advBackground') || '背景', 'background', GPT_ADV_BACKGROUNDS, gptAdvancedBackground(runSettings)));
+        rows.push(row(tr('smart.advModeration') || '审核', 'moderation', GPT_ADV_MODERATIONS, gptAdvancedModeration(runSettings)));
+        if(gptComplexityCapable(runSettings.model)){
+            rows.push(row(tr('smart.advComplexity') || '复杂度', 'complexity', GPT_ADV_COMPLEXITIES, gptAdvancedComplexity(runSettings)));
+        }
+        // 压缩质量只对 jpeg/webp 有意义：不适用时仍列出但置灰，免得以为缺功能
+        const fmtRaw = normalizeOutputFormat(runSettings?.outputFormat);
+        const compOn = ['jpeg','webp','auto'].includes(fmtRaw);
+        const compHint = compOn ? (fmtRaw === 'auto' ? ' · 选值自动切 JPG' : '') : ' · 仅 JPG/WEBP';
+        rows.push(row((tr('smart.advCompression') || '压缩质量') + compHint,
+                      'outputCompression', GPT_ADV_COMPRESSIONS, gptAdvancedCompression(runSettings), !compOn));
     }
-    // 压缩质量只对 jpeg/webp 有意义：不适用时仍列出但置灰，免得以为缺功能
-    const fmtRaw = normalizeOutputFormat(runSettings?.outputFormat);
-    const compOn = ['jpeg','webp','auto'].includes(fmtRaw);
-    const compHint = compOn ? (fmtRaw === 'auto' ? ' · 选值自动切 JPG' : '') : ' · 仅 JPG/WEBP';
-    rows.push(row((tr('smart.advCompression') || '压缩质量') + compHint,
-                  'outputCompression', GPT_ADV_COMPRESSIONS, gptAdvancedCompression(runSettings), !compOn));
     // 胶囊上只显示非默认项，全默认就写「高级参数」
     const summary = [];
     const bg = gptAdvancedBackground(runSettings);
@@ -13392,6 +13421,9 @@ function splitLayersCurrentChatModel(){
 // 入口是否显示。配置里压根没有 GPT 对话模型 → 直接不显示（这功能确实用不了）。
 function splitLayersGptGateOpen(){
     if(!splitLayersGptProviders().length) return false;
+    // Grsai 公告 2026-12-10：nano-banana-3 支持图层拆分（提示词驱动）；
+    // 分析还是走 GPT 对话模型，所以仍然要求配置里有 GPT 通道。
+    if(isNanoBanana3Model(settings.model)) return true;
     return splitLayersIsGptModel(splitLayersCurrentChatModel());
 }
 

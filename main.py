@@ -16519,11 +16519,40 @@ def is_nano_banana_3_model(model):
     return name.startswith("nano-banana-3") or name.startswith("gemini-nano-banana-3")
 
 
-def grsai_image_size(resolution, size, model=""):
+def provider_is_grsai_channel(provider):
+    """是不是 Grsai 网关（判定口径同 is_grsai_nano_provider）。
+
+    🚨 2026-12-10：Grsai 的 nano-banana-3 公告写明「支持 1K/2K/4K，不支持 8K（渠道不支持）」，
+       而 Google 官方文档是 4 档。所以 8K 只能按**通道**关，不能按模型关——
+       否则其他直连/中转通道的 nano-banana-3 也被砍成 4K。
+    """
+    provider = provider or {}
+    if str(provider.get("name") or "").strip().lower() == "grsai":
+        return True
+    try:
+        host = (urllib.parse.urlsplit(str(provider.get("base_url") or "")).hostname or "").lower()
+    except Exception:
+        host = ""
+    return "grsai" in host
+
+def grsai_thinking_level(model):
+    """nano-banana-3 的思考强度（Gemini 3 家族参数）。
+
+    识别到模型就自动带上，不依赖用户手选：官方 thinking_level 有 minimal/high/dynamic，
+    dynamic 让模型自己决定深度，出图这种任务给 high 更稳；非 3 系返回空串表示不传。
+    """
+    return "high" if is_nano_banana_3_model(model) else ""
+
+def grsai_image_size(resolution, size, model="", provider=None):
     requested = str(resolution or "").strip().lower()
     allowed = {"1k", "2k", "4k"}
-    if is_nano_banana_3_model(model):
+    # 8K 只有 nano-banana-3 有，且 Grsai 渠道没有 8K（渠道公告 2026-12-10）
+    has_8k = is_nano_banana_3_model(model) and not provider_is_grsai_channel(provider)
+    if has_8k:
         allowed.add("8k")
+    elif requested == "8k":
+        # 该通道/模型没有 8K：降到 4K，别掉到 1K 让用户以为设置丢了
+        requested = "4k"
     if requested in allowed:
         return requested.upper()
     inferred = runninghub_resolution_from_size(size, "1k")
@@ -17346,7 +17375,13 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
             }
             # nano-banana 认 imageSize（1K/2K/4K）；gpt-image 系不吃这个字段，比例由 aspectRatio 决定
             if not is_grsai_gpt_image_model_name(model):
-                body["imageSize"] = grsai_image_size(resolution, size, model)
+                body["imageSize"] = grsai_image_size(resolution, size, model, provider)
+                _nb3_thinking = grsai_thinking_level(model)
+                if _nb3_thinking:
+                    body["thinking_level"] = _nb3_thinking
+                # Grsai 公告 Q1：图层拆分/透明背景都是提示词驱动，透明只出 PNG
+                if is_nano_banana_3_model(model) and str(advanced.get("background") or "").lower() == "transparent":
+                    body["prompt"] = f"{prompt}\n\n要求：输出透明背景，仅 PNG 格式。"
             else:
                 # 文档 2026-11-20：quality 与 outputFormat 都是 gpt-image 专用字段，按模型分档校验后再传
                 _grsai_quality = grsai_gpt_quality(model, quality)
@@ -17369,6 +17404,15 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 headers=api_headers(provider=provider, model=model),
                 json=body,
             )
+            # thinking_level 是 Gemini 3 家族的字段，个别中转不认会 400；
+            # 认不出就摘掉重发一次，别为了一个可选参数把整张图卡死。
+            if body.get("thinking_level") and response.status_code == 400 and "thinking" in response.text.lower():
+                body.pop("thinking_level", None)
+                response = await client.post(
+                    grsai_url,
+                    headers=api_headers(provider=provider, model=model),
+                    json=body,
+                )
             # 🚨 不能用 replyType:"json"（同步阻塞）：上游要等整张图出完才回包，
             #    实测同参数比官方 web 的 async+轮询慢好几倍。改成 async 交任务自己高频轮询。
             response.raise_for_status()
