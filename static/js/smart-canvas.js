@@ -2096,12 +2096,32 @@ function setPromptText(text){
     promptInput.textContent = text || '';
 }
 /* nano-banana-3 图层拆分（官方：一次请求返回「不透明背景 + 多张同画布尺寸透明 PNG」）
-   和项目里那套 GPT 分析式拆分图层是两条独立链路，互不影响。 */
+   和项目里那套 GPT 分析式拆分图层是两条独立链路，互不影响。
+   画布上先放一张「生成中」占位卡（同 agent 生图的 pending 卡），成功就变成背景层 + 其余各层，
+   失败就在原位留一张报错卡，别让用户对着没反应的按钮猜。 */
 async function runNanoBanana3LayerSplit(node, index){
     const src = node?.images?.[index];
     if(!src?.url){ toast('这张图不能拆分'); return; }
     const extra = String(promptInput?.innerText || promptInput?.textContent || '').trim();
-    toast('图层拆分中…（官方一次返回背景 + 多层）');
+    const baseX = (node.x || 0) + (node.w || 420) + 80;
+    const baseY = node.y || 0;
+    const placeholder = createImageNodeAt({x: baseX, y: baseY + 120}, []);
+    if(placeholder){
+        placeholder.title = '拆分图层';
+        placeholder.pending = 1;
+        placeholder.runStartedAt = nowMs();
+        placeholder.runTimerHidden = false;
+        render();
+    }
+    const fail = (message) => {
+        if(placeholder){
+            placeholder.pending = 0;
+            placeholder.runError = {message: String(message || '拆分失败').slice(0, 400), at: Date.now()};
+        }
+        render();
+        scheduleSave();
+        toast('图层拆分失败：' + (message || '未知错误'));
+    };
     try{
         const res = await fetch('/api/nano-banana-3/split-layers', {
             method:'POST',
@@ -2115,17 +2135,28 @@ async function runNanoBanana3LayerSplit(node, index){
             }),
         });
         const data = await res.json().catch(() => ({}));
-        if(!res.ok) throw new Error(data.detail || data.error || ('HTTP ' + res.status));
+        if(!res.ok){
+            throw new Error(res.status === 404
+                ? '接口不存在：main.py 改过要重启服务'
+                : (data.detail || data.error || ('HTTP ' + res.status)));
+        }
         const urls = (data.images || []).filter(Boolean);
         if(!urls.length) throw new Error('上游没有返回图层');
-        const baseX = (node.x || 0) + (node.w || 420) + 80;
-        const baseY = node.y || 0;
-        urls.forEach((url, i) => {
-            createImageNodeAt({x: baseX + i * 48, y: baseY + i * 72}, [{url, name:`layer_${i}.png`}], {});
+        // 占位卡直接变成第一层（官方约定第 1 张是背景），其余层各放一个节点
+        if(placeholder){
+            placeholder.images = [{url: urls[0], name: 'layer_background.png'}];
+            placeholder.pending = 0;
+            delete placeholder.runStartedAt;
+            placeholder.title = '图层 0（背景）';
+        }
+        urls.slice(1).forEach((url, i) => {
+            createImageNodeAt({x: baseX + (i + 1) * 60, y: baseY + 120 + (i + 1) * 80}, [{url, name:`layer_${i + 1}.png`}], {});
         });
+        render();
+        scheduleSave();
         toast(`已放入 ${urls.length} 张图层`);
     }catch(err){
-        toast('图层拆分失败：' + (err?.message || err));
+        fail(err?.message || err);
     }
 }
 function clearPromptInput(options={}){
