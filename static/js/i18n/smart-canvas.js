@@ -212,6 +212,7 @@
         "smart.jimengUpscaleAction": { zh: "放大", en: "Upscale" },
         // 拆分图层：节点浮层按钮的 label 必须短（横向按钮条会被撑爆），完整说法放 title
         "smart.splitLayersAction": { zh: "拆分图层", en: "Split" },
+        "smart.nb3SplitLayers": { zh: "拆分为图层", en: "Split into layers" },
         "smart.splitLayersTitle": { zh: "拆分图层", en: "Split Layers" },
         "smart.splitLayersNeedImage": { zh: "当前素材不是图片，无法拆分图层", en: "Only images can be split into layers" },
         "smart.splitLayersNoPhotopea": { zh: "Photopea 编辑器未加载，请检查网络后重试", en: "The Photopea editor failed to load, check your network and retry" },

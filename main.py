@@ -21740,6 +21740,37 @@ class NanoBanana3SplitLayersRequest(BaseModel):
     prompt: str = ""
     resolution: str = "2k"
 
+def nano_banana_3_collect_image_urls(payload):
+    """从上游原始 JSON 里捞出所有图片链接（含层）。
+
+    🚨 2026-12-10：Grsai/中转返回的是 `{"data": {"result": {"images": ["https://…", …]}}}`，
+       而 extract_images() 只认 `{"type","value"}` 这种 dict，于是多图层被当成「只有一张」。
+       这里改成递归扫字符串，别猜结构。
+    """
+    urls = []
+    seen = set()
+
+    def push(value):
+        text = str(value or "").strip()
+        if not text or text in seen:
+            return
+        if text.startswith(("http://", "https://", "/output/", "/assets/", "data:image/")):
+            seen.add(text)
+            urls.append(text)
+
+    def walk(node):
+        if isinstance(node, dict):
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, (list, tuple)):
+            for value in node:
+                walk(value)
+        elif isinstance(node, str):
+            push(node)
+
+    walk(payload)
+    return urls
+
 @app.post("/api/nano-banana-3/split-layers")
 async def nano_banana_3_split_layers(req: NanoBanana3SplitLayersRequest):
     """nano-banana-3 专属：一次生成返回「背景底图 + 多个透明前景层」。"""
@@ -21757,11 +21788,7 @@ async def nano_banana_3_split_layers(req: NanoBanana3SplitLayersRequest):
         resolution=req.resolution,
         advanced={"background": "transparent"},
     )
-    urls = []
-    try:
-        urls = [item.get("value") for item in extract_images(raw) if item.get("type") == "url" and item.get("value")]
-    except HTTPException:
-        urls = []
+    urls = nano_banana_3_collect_image_urls(raw)
     if not urls and isinstance(image, dict) and image.get("value"):
         urls = [image["value"]]
     if not urls:

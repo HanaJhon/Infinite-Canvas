@@ -192,8 +192,16 @@ def main():
             raise AssertionError("非 NB3 模型应该被拒绝")
         except backend.HTTPException as exc:
             assert exc.status_code == 400
+        # 上游把链接放在字符串数组里（真实 Grsai/中转结构）也要逐层捞出
+        raw = {"data": {"result": {"images": ["https://x/bg.png", "https://x/a.png"]}}, "extra": "noise"}
+        got = backend.nano_banana_3_collect_image_urls(raw)
+        assert got == ["https://x/bg.png", "https://x/a.png"], got
     finally:
         backend.generate_ai_image = original
+
+    # 8) 菜单标签走 i18n，不能把 key 直接画到按钮上
+    i18n = io.open(os.path.join(ROOT, "static", "js", "i18n", "smart-canvas.js"), encoding="utf-8").read()
+    assert '"smart.nb3SplitLayers"' in i18n, "缺少 smart.nb3SplitLayers 的中英文案"
     assert "onlineNano3Has8k(model) ? ['1k', '2k', '4k', '8k']" in online
     # 默认模型就是 NB3 时，分辨率行也要随之重画（renderProviderControls 直接改 selectedModel）
     assert "if(typeof renderResRows === 'function') renderResRows();" in online
