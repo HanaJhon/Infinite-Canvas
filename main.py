@@ -16511,12 +16511,23 @@ def is_grsai_nano_provider(provider, model):
         host = ""
     return name == "grsai" or "grsai" in host
 
-def grsai_image_size(resolution, size):
+def is_nano_banana_3_model(model):
+    """Gemini Nano Banana 3（官方 2026-12-09 文档）：1K/2K/4K/8K 四档，14 个比例。"""
+    name = str(model or "").strip().lower()
+    if not name or "/" in name:
+        return False
+    return name.startswith("nano-banana-3") or name.startswith("gemini-nano-banana-3")
+
+
+def grsai_image_size(resolution, size, model=""):
     requested = str(resolution or "").strip().lower()
-    if requested in {"1k", "2k", "4k"}:
+    allowed = {"1k", "2k", "4k"}
+    if is_nano_banana_3_model(model):
+        allowed.add("8k")
+    if requested in allowed:
         return requested.upper()
     inferred = runninghub_resolution_from_size(size, "1k")
-    return inferred.upper() if inferred in {"1k", "2k", "4k"} else "1K"
+    return inferred.upper() if inferred in allowed else "1K"
 
 # Grsai aspectRatio 合法值（Apifox 文档 2026-10-19 核对）。
 # nano-banana-2 系列**额外**支持 1:4 / 4:1 / 1:8 / 8:1。
@@ -16567,7 +16578,7 @@ def grsai_aspect_ratio(aspect_ratio, size, model=""):
     if value == "auto":
         return "auto"
     allowed = set(GRSAI_ASPECT_RATIOS)
-    if str(model or "").strip().lower().startswith("nano-banana-2"):
+    if str(model or "").strip().lower().startswith("nano-banana-2") or is_nano_banana_3_model(model):
         allowed |= GRSAI_NANO2_EXTRA_ASPECT_RATIOS
     if value in allowed:
         return value
@@ -17335,7 +17346,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
             }
             # nano-banana 认 imageSize（1K/2K/4K）；gpt-image 系不吃这个字段，比例由 aspectRatio 决定
             if not is_grsai_gpt_image_model_name(model):
-                body["imageSize"] = grsai_image_size(resolution, size)
+                body["imageSize"] = grsai_image_size(resolution, size, model)
             else:
                 # 文档 2026-11-20：quality 与 outputFormat 都是 gpt-image 专用字段，按模型分档校验后再传
                 _grsai_quality = grsai_gpt_quality(model, quality)

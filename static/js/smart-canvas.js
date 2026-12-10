@@ -1291,6 +1291,14 @@ function isNanoBananaAutoRatioModel(model){
 function isNanoBanana2SeriesModel(model){
     return String(model || '').trim().toLowerCase().startsWith('nano-banana-2');
 }
+// nano-banana-3 / gemini-nano-banana-3（Gemini Nano Banana 3，官方文档 2026-12-09 核对）：
+// 比 2 系多一档 8K（约 6700 万像素），1:4 / 4:1 / 1:8 / 8:1 四个极端比例同样支持。
+function isNanoBanana3Model(model){
+    const name = String(model || '').trim().toLowerCase();
+    // 带 "/" 的是 RunningHub 那类通道（nano-banana/xxx），不走 Grsai，别给它开 8K
+    if(!name || name.includes('/')) return false;
+    return name.startsWith('nano-banana-3') || name.startsWith('gemini-nano-banana-3');
+}
 // 兼容旧名：原先只认 nano-banana-pro，导致 2.1 / 2 / fast 都拿不到 auto 比例选项。
 function isNanoBananaProAutoRatioModel(model){
     return isNanoBananaAutoRatioModel(model);
@@ -3915,7 +3923,27 @@ const NANO_BANANA_SIZES = {
     '4:5' : ['928x1152',  '1856x2304', '3712x4608'],
     '21:9': ['1584x672',  '3168x1344', '6336x2688']
 };
-/* 1:4 / 4:1 / 1:8 / 8:1 只有 nano-banana-2 系列（2.1 / 3.1 Flash）支持，别的 nano 系没有。 */
+/* Nano Banana 3 官方固定尺寸表（Gemini API 文档 Preset output sizes，2026-12-09 抓取）：
+   1K / 2K / 4K / 8K 四档，14 个比例（含 1:4 / 4:1 / 1:8 / 8:1）。
+   🚨 这张表跟 2 系那张**不是同一组数**（16:9 的 1K 是 1344x756，不是 1376x768），
+      8K 也不是简单翻倍（21:9 的 8K 长边 12244，不是 12672）⇒ 不许用 2 系表算。 */
+const NANO_BANANA_3_SIZES = {
+    '1:1' : ['1024x1024', '2048x2048', '4096x4096',  '8192x8192'],
+    '16:9': ['1344x756',  '2720x1530', '5440x3060',  '10880x6120'],
+    '9:16': ['756x1344',  '1530x2720', '3060x5440',  '6120x10880'],
+    '4:3' : ['1152x864',  '2336x1752', '4672x3504',  '9344x7008'],
+    '3:4' : ['864x1152',  '1752x2336', '3504x4672',  '7008x9344'],
+    '3:2' : ['1248x832',  '2496x1664', '4992x3328',  '9984x6656'],
+    '2:3' : ['832x1248',  '1664x2496', '3328x4992',  '6656x9984'],
+    '5:4' : ['1120x895',  '2272x1817', '4544x3634',  '9088x7268'],
+    '4:5' : ['895x1120',  '1817x2272', '3634x4544',  '7268x9088'],
+    '21:9': ['1493x640',  '3061x1312', '6122x2624',  '12244x5248'],
+    '1:4' : ['512x2048',  '1024x4096', '2048x8192',  '4096x16384'],
+    '4:1' : ['2048x512',  '4096x1024', '8192x2048',  '16384x4096'],
+    '1:8' : ['352x2816',  '704x5632',  '1408x11264', '2816x22528'],
+    '8:1' : ['2816x352',  '5632x704',  '11264x1408', '22528x2816']
+};
+/* 1:4 / 4:1 / 1:8 / 8:1 只有 nano-banana-2 / 3 系列支持，别的 nano 系没有。 */
 const NANO_BANANA_EXTREME_SIZES = {
     '1:4' : ['512x2048',  '1024x4096', '2048x8192'],
     '4:1' : ['2048x512',  '4096x1024', '8192x2048'],
@@ -3935,12 +3963,14 @@ function nanoBananaFamilySize(ratioKey, resolutionValue, model=''){
     if(!isNanoBananaAutoRatioModel(name) && !isGeminiImageModel(name)) return '';
     const res = String(resolutionValue || '1k').toLowerCase();
     if(res === 'auto') return 'auto';
-    const idx = {'1k':0, '2k':1, '4k':2}[res];
+    const idx = {'1k':0, '2k':1, '4k':2, '8k':3}[res];
     if(idx === undefined) return '';
     const ratio = API_RATIO_VALUES[ratioKey]
         || (String(ratioKey || '').includes(':') ? String(ratioKey).trim() : '');
     if(!ratio) return '';
-    const arr = (isNanoBanana2SeriesModel(name) && NANO_BANANA_EXTREME_SIZES[ratio]) || NANO_BANANA_SIZES[ratio];
+    const arr = isNanoBanana3Model(name)
+        ? NANO_BANANA_3_SIZES[ratio]
+        : ((isNanoBanana2SeriesModel(name) && NANO_BANANA_EXTREME_SIZES[ratio]) || NANO_BANANA_SIZES[ratio]);
     if(!arr || !arr.length) return '';
     return arr[Math.min(idx, arr.length - 1)];
 }
@@ -3987,6 +4017,9 @@ function normalizeApiSizeSettings(prefix=''){
     const allowAuto = !prefix && settings.engine === 'api' && settings.apiKind !== 'video' && isGptImageAutoSizeModel(settings.model);
     if(!settings[resKey]) settings[resKey] = allowAuto ? defaultSmartApiResolution(settings.model) : '1k';
     if(!allowAuto && settings[resKey] === 'auto') settings[resKey] = '1k';
+    /* 8K 只属于 nano-banana-3：切到别的模型后残留的 8k 必须落回 4k，
+       否则会拿一个上游不认的档位去请求（Grsai 那边 imageSize 只有 1K/2K/4K）。 */
+    if(settings[resKey] === '8k' && !isNanoBanana3Model(settings.model)) settings[resKey] = '4k';
     if(settings[resKey] === 'auto' && !settings[ratioKey]) settings[ratioKey] = 'square';
 }
 async function ensureComfyWorkflow(name){
@@ -4367,11 +4400,13 @@ function renderSizeControls(prefix='', includeSource=false){
         // 🚨 9:21 不在 Grsai 支持列表里（Apifox 文档）：Grsai nano 系隐藏它，避免选了被上游静默忽略
         ...(isNanoBananaAutoRatioModel(settings.model) ? [] : [['ultratall','9:21']]),
         // nano-banana-2 系列额外支持超长/超宽比例
-        ...(isNanoBanana2SeriesModel(settings.model) ? [['1:4','1:4'], ['4:1','4:1'], ['1:8','1:8'], ['8:1','8:1']] : []),
+        ...((isNanoBanana2SeriesModel(settings.model) || isNanoBanana3Model(settings.model)) ? [['1:4','1:4'], ['4:1','4:1'], ['1:8','1:8'], ['8:1','8:1']] : []),
         ...(includeSource ? [['source', tr('canvas.adaptiveRatio') || '适配比例']] : []),
         ['custom', tr('canvas.custom') || '自定义']
     ];
-    const resolutionOptions = (!prefix && settings.engine === 'api') ? ['auto','1k','2k','4k','custom'] : ['1k','2k','4k','custom'];
+    /* 8K 只有 nano-banana-3 有（官方 1K/2K/4K/8K）；别的模型列出来也选不动。 */
+    const extraRes = (!prefix && isNanoBanana3Model(settings.model)) ? ['8k'] : [];
+    const resolutionOptions = (!prefix && settings.engine === 'api') ? ['auto','1k','2k','4k',...extraRes,'custom'] : ['1k','2k','4k',...extraRes,'custom'];
     return `<select data-param="${resKey}">
             ${resolutionOptions.map(v => optionHtml(v, v === 'auto' ? '自动' : (v === 'custom' ? (tr('canvas.custom') || '自定义') : v.toUpperCase()), settings[resKey] || (prefix ? '1k' : defaultSmartApiResolution(settings.model)))).join('')}
         </select>
@@ -4580,6 +4615,7 @@ function renderSizePickerControl(prefix='', includeSource=false){
     /* gpt-image-2 / 2.5 / 2.6 官方只有一档尺寸（无 2K/4K）⇒ 别把它们列出来让老板选了没用。 */
     const baseModelOnly = !prefix && settings.engine === 'api' && isGptImageBaseModel(settings.model);
     const options = ((!prefix && settings.engine === 'api') ? ['auto','1k','2k','4k'] : ['1k','2k','4k'])
+        .concat((!prefix && isNanoBanana3Model(settings.model)) ? ['8k'] : [])
         .filter(v => !baseModelOnly || v === 'auto' || v === '1k');
     const currentRes = settings[resKey] || ((!prefix && settings.engine === 'api') ? defaultSmartApiResolution(settings.model) : '1k');
     const currentRatio = settings[ratioKey] || 'square';
@@ -4592,7 +4628,7 @@ function renderSizePickerControl(prefix='', includeSource=false){
         // 9:21 不在 Grsai 支持列表（Apifox 文档）⇒ Grsai nano 系隐藏
         ...(isNanoBananaAutoRatioModel(settings.model) ? [] : [['ultratall','9:21','超竖']]),
         // nano-banana-2 系列额外支持超长/超宽比例
-        ...(isNanoBanana2SeriesModel(settings.model) ? [['1:4','1:4','超竖'], ['4:1','4:1','超宽'], ['1:8','1:8','极竖'], ['8:1','8:1','极宽']] : []),
+        ...((isNanoBanana2SeriesModel(settings.model) || isNanoBanana3Model(settings.model)) ? [['1:4','1:4','超竖'], ['4:1','4:1','超宽'], ['1:8','1:8','极竖'], ['8:1','8:1','极宽']] : []),
         ...(includeSource ? [['source', sourceImageRatioLabel(prefix) || '原图', '适配输入']] : [])
     ];
     const wKey = prefix ? `${prefix}CustomWidth` : 'customWidth';
@@ -30712,7 +30748,8 @@ function hideImageRefConfirmPanel(result){
 function agentRatioOptions(model){
     const m = String(model || '');
     const auto = (typeof isNanoBananaAutoRatioModel === 'function') && isNanoBananaAutoRatioModel(m);
-    const nb2 = (typeof isNanoBanana2SeriesModel === 'function') && isNanoBanana2SeriesModel(m);
+    const nb2 = ((typeof isNanoBanana2SeriesModel === 'function') && isNanoBanana2SeriesModel(m))
+        || ((typeof isNanoBanana3Model === 'function') && isNanoBanana3Model(m));
     const list = [
         ['square','1:1','正方形'], ['portrait','2:3','竖图'], ['landscape','3:2','横图'],
         ['portrait43','3:4','竖图'], ['landscape43','4:3','横图'],

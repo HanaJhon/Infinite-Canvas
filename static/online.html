@@ -561,6 +561,7 @@
                             <option value="1k" selected>1K</option>
                             <option value="2k">2K</option>
                             <option value="4k">4K</option>
+                            <option value="8k">8K</option>
                             <option value="custom" data-i18n="online.customSize">自定义尺寸</option>
                         </select>
                     </div>
@@ -840,7 +841,25 @@
             ultrawide:'21:9', ultratall:'9:21',
             tall4:'1:4', wide4:'4:1', tall8:'1:8', wide8:'8:1'
         };
-        const ONLINE_RES_INDEX = { '1k': 0, '2k': 1, '4k': 2 };
+        /* Nano Banana 3（Gemini API 文档 Preset output sizes，2026-12-09）：1K/2K/4K/8K，14 个比例。
+           🚨 跟 2 系那张表不是同一组数（16:9 的 1K 是 1344x756），8K 也不是把 4K 翻倍（21:9 的 8K 长边 12244）。 */
+        const ONLINE_NANO3_SIZES = {
+            '1:1' : ['1024x1024', '2048x2048', '4096x4096',  '8192x8192'],
+            '16:9': ['1344x756',  '2720x1530', '5440x3060',  '10880x6120'],
+            '9:16': ['756x1344',  '1530x2720', '3060x5440',  '6120x10880'],
+            '4:3' : ['1152x864',  '2336x1752', '4672x3504',  '9344x7008'],
+            '3:4' : ['864x1152',  '1752x2336', '3504x4672',  '7008x9344'],
+            '3:2' : ['1248x832',  '2496x1664', '4992x3328',  '9984x6656'],
+            '2:3' : ['832x1248',  '1664x2496', '3328x4992',  '6656x9984'],
+            '5:4' : ['1120x895',  '2272x1817', '4544x3634',  '9088x7268'],
+            '4:5' : ['895x1120',  '1817x2272', '3634x4544',  '7268x9088'],
+            '21:9': ['1493x640',  '3061x1312', '6122x2624',  '12244x5248'],
+            '1:4' : ['512x2048',  '1024x4096', '2048x8192',  '4096x16384'],
+            '4:1' : ['2048x512',  '4096x1024', '8192x2048',  '16384x4096'],
+            '1:8' : ['352x2816',  '704x5632',  '1408x11264', '2816x22528'],
+            '8:1' : ['2816x352',  '5632x704',  '11264x1408', '22528x2816']
+        };
+        const ONLINE_RES_INDEX = { '1k': 0, '2k': 1, '4k': 2, '8k': 3 };
 
         function onlineModelName(model){
             return String(model || selectedModel || '').trim();
@@ -863,8 +882,14 @@
             // 2 系 = nano-banana-2 / 2.1 / 3.1 Flash；gemini-nano-banana-2.1 这类带前缀的也算
             return /nano-banana-2/.test(tail) || /nano-banana-3\.1/.test(tail);
         }
+        function onlineIsNano3Model(model){
+            const raw = onlineModelName(model).trim().toLowerCase();
+            if(!raw || raw.includes('/')) return false;
+            return /^nano-banana-3/.test(raw) || /^gemini-nano-banana-3/.test(raw);
+        }
         function onlineResKeys(model){
-            return onlineIsGptBaseModel(model) ? ['1k'] : ['1k', '2k', '4k'];
+            if(onlineIsGptBaseModel(model)) return ['1k'];
+            return onlineIsNano3Model(model) ? ['1k', '2k', '4k', '8k'] : ['1k', '2k', '4k'];
         }
         function onlineOfficialSize(ratioKey, res, model){
             const ratioValue = ONLINE_RATIO_VALUES[ratioKey]
@@ -877,7 +902,8 @@
                 return row ? (row[idx] || '') : '';
             }
             if(onlineIsNanoModel(model)){
-                const row = (onlineIsNano2Series(model) && ONLINE_NANO_EXTREME_SIZES[ratioValue])
+                const row = (onlineIsNano3Model(model) && ONLINE_NANO3_SIZES[ratioValue])
+                    || (onlineIsNano2Series(model) && ONLINE_NANO_EXTREME_SIZES[ratioValue])
                     || ONLINE_NANO_SIZES[ratioValue] || ONLINE_GPT_FAMILY_SIZES[ratioValue];
                 return row ? (row[idx] || '') : '';
             }
@@ -886,7 +912,7 @@
         /* 比例吸附：2% 内直接落到官方比例，否则约分（上游只认白名单比例） */
         function onlineSnapAspect(width, height, model){
             const list = ['1:1','2:3','3:2','3:4','4:3','5:4','4:5','9:16','16:9','21:9','9:21'];
-            if(onlineIsNano2Series(model)) list.push('1:4','4:1','1:8','8:1');
+            if(onlineIsNano2Series(model) || onlineIsNano3Model(model)) list.push('1:4','4:1','1:8','8:1');
             const target = width / Math.max(1, height);
             let best = '', diff = Infinity;
             for(const item of list){
@@ -1017,6 +1043,9 @@
             updateModelSpecificControls();
             updateAdaptivePanel();
             syncAllSelectChips();
+            /* 模型是这里直接改的（没走 setModel）⇒ 分辨率行不会自动重画，
+               nano-banana-3 的 8K 行就会一直不出现，直到用户手动点一次模型。 */
+            if(typeof renderResRows === 'function') renderResRows();
         }
 
         /* ---- 协议自适应：根据所选 provider 的 protocol 调整参数栏 ----
@@ -1470,6 +1499,7 @@
 
         // 该模型不支持的档位也列出来（置灰），否则列表突然只剩一行，看着像功能坏了。
         const ONLINE_RES_ALL = ['1k','2k','4k'];
+        function onlineResAll(model){ return onlineIsNano3Model(model) ? ['1k','2k','4k','8k'] : ONLINE_RES_ALL; }
         function renderResRows(){
             const box = document.getElementById('resRows');
             if(!box) return;
@@ -1477,7 +1507,7 @@
             const keys = onlineResKeys(selectedModel);
             const onlyOne = keys.length === 1;
             const tip = onlyOne ? `${onlineModelName(selectedModel)} 官方只有 ${keys[0].toUpperCase()} 一档；要 2K/4K 请选 -vip / -flare / -sunburst 系列` : '';
-            box.innerHTML = ONLINE_RES_ALL.map(res => {
+            box.innerHTML = onlineResAll(selectedModel).map(res => {
                 const ok = keys.includes(res);
                 const cls = (mode === 'preset' && resolution === res && ok ? ' active' : '') + (ok ? '' : ' is-off');
                 const tipAttr = ok ? '' : ` title="${escapeHtml(tip)}" aria-disabled="true"`;

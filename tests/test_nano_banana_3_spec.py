@@ -1,0 +1,166 @@
+"""Nano Banana 3 参数表与官方文档一致性（Gemini API 文档 2026-12-09 抓取）。
+
+官方要点：
+- 模型 id：`gemini-nano-banana-3`（Grsai 上叫 `nano-banana-3`）
+- 分辨率：1K / 2K / 4K / 8K（8K ≈ 6700 万像素，只有 NB3 有）
+- 比例：14 个预设（含 1:4 / 4:1 / 1:8 / 8:1）
+- 每个比例每档都是**写死的像素值**，跟 2 系那张表不是同一组数
+
+跑法：./python/python.exe tests/test_nano_banana_3_spec.py
+"""
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 官方 Preset output sizes（1K / 2K / 4K / 8K）
+OFFICIAL = {
+    "1:1": ["1024x1024", "2048x2048", "4096x4096", "8192x8192"],
+    "16:9": ["1344x756", "2720x1530", "5440x3060", "10880x6120"],
+    "9:16": ["756x1344", "1530x2720", "3060x5440", "6120x10880"],
+    "4:3": ["1152x864", "2336x1752", "4672x3504", "9344x7008"],
+    "3:4": ["864x1152", "1752x2336", "3504x4672", "7008x9344"],
+    "3:2": ["1248x832", "2496x1664", "4992x3328", "9984x6656"],
+    "2:3": ["832x1248", "1664x2496", "3328x4992", "6656x9984"],
+    "5:4": ["1120x895", "2272x1817", "4544x3634", "9088x7268"],
+    "4:5": ["895x1120", "1817x2272", "3634x4544", "7268x9088"],
+    "21:9": ["1493x640", "3061x1312", "6122x2624", "12244x5248"],
+    "1:4": ["512x2048", "1024x4096", "2048x8192", "4096x16384"],
+    "4:1": ["2048x512", "4096x1024", "8192x2048", "16384x4096"],
+    "1:8": ["352x2816", "704x5632", "1408x11264", "2816x22528"],
+    "8:1": ["2816x352", "5632x704", "11264x1408", "22528x2816"],
+}
+
+NODE_HARNESS = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+
+function grabDecl(kind, name) {
+  const start = src.indexOf(kind + ' ' + name);
+  if (start < 0) throw new Error('missing ' + name);
+  let depth = 0, i = src.indexOf('{', start);
+  const from = i;
+  for (; i < src.length; i++) {
+    const c = src[i];
+    if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') { depth--; if (depth === 0) { i++; break; } }
+  }
+  return src.slice(start, i);
+}
+function grabFunc(name) {
+  const start = src.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('missing fn ' + name);
+  let depth = 0, i = src.indexOf('{', start);
+  for (; i < src.length; i++) {
+    const c = src[i];
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) { i++; break; } }
+  }
+  return src.slice(start, i);
+}
+
+const parts = [
+  grabDecl('const', 'API_RATIO_VALUES'),
+  grabDecl('const', 'NANO_BANANA_SIZES'),
+  grabDecl('const', 'NANO_BANANA_EXTREME_SIZES'),
+  grabDecl('const', 'NANO_BANANA_3_SIZES'),
+].join('\n')
+  + '\n' + grabFunc('isNanoBananaAutoRatioModel')
+  + '\n' + grabFunc('isNanoBanana2SeriesModel')
+  + '\n' + grabFunc('isNanoBanana3Model')
+  + '\n' + grabFunc('isGeminiImageModel')
+  + '\n' + grabFunc('nanoBananaFamilySize');
+
+const mod = { exports: {} };
+new Function('module', parts + '\nmodule.exports = {NANO_BANANA_3_SIZES, nanoBananaFamilySize, isNanoBanana3Model};')(mod);
+
+const table = {};
+for (const k of Object.keys(mod.exports.NANO_BANANA_3_SIZES)) table[k] = mod.exports.NANO_BANANA_3_SIZES[k];
+const NB3 = 'nano-banana-3';
+const out = {
+  table,
+  eightK: mod.exports.nanoBananaFamilySize('wide', '8k', NB3),
+  sixteenNine1k: mod.exports.nanoBananaFamilySize('wide', '1k', NB3),
+  nano2EightK: mod.exports.nanoBananaFamilySize('wide', '8k', 'nano-banana-2.1'),
+  extreme1by8: mod.exports.nanoBananaFamilySize('1:8', '4k', NB3),
+  nano2Extreme1by8: mod.exports.nanoBananaFamilySize('1:8', '4k', 'nano-banana-2.1'),
+  is3: mod.exports.isNanoBanana3Model(NB3),
+  is3Gemini: mod.exports.isNanoBanana3Model('gemini-nano-banana-3'),
+  is3Slash: mod.exports.isNanoBanana3Model('nano-banana/nano-banana-3'),
+  is3OnNano2: mod.exports.isNanoBanana3Model('nano-banana-2.1'),
+};
+console.log(JSON.stringify(out));
+"""
+
+
+def run_node_check():
+    path = os.path.join(ROOT, "static", "js", "smart-canvas.js")
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as fh:
+        fh.write(NODE_HARNESS)
+        harness = fh.name
+    try:
+        res = subprocess.run(
+            ["node", harness, path], capture_output=True, text=True, encoding="utf-8"
+        )
+    finally:
+        os.unlink(harness)
+    assert res.returncode == 0, res.stderr
+    return json.loads(res.stdout.strip().splitlines()[-1])
+
+
+def main():
+    out = run_node_check()
+
+    # 1) 表与官方逐格一致（两处副本：画布 + 在线生图）
+    assert out["table"] == OFFICIAL, out["table"]
+    online = io.open(os.path.join(ROOT, "static", "online.html"), encoding="utf-8").read()
+    nb3_start = online.index("ONLINE_NANO3_SIZES")
+    nb3_block = online[nb3_start:online.index("};", nb3_start)]
+    for ratio, tiers in OFFICIAL.items():
+        m = re.search(r"'%s'\s*:\s*\[([^\]]+)\]" % re.escape(ratio), nb3_block)
+        assert m, "online.html 缺少 %s 的官方尺寸表" % ratio
+        assert re.findall(r"\d+x\d+", m.group(1)) == tiers, "online.html 的 %s 与官方不一致" % ratio
+
+    # 2) 8K 只属于 NB3
+    assert out["eightK"] == "10880x6120", out["eightK"]
+    assert out["sixteenNine1k"] == "1344x756", out["sixteenNine1k"]
+    assert out["nano2EightK"] == "5504x3072", out["nano2EightK"]  # 2 系没有 8K，落到 4K 档
+
+    # 3) 极端比例：NB3 也能用 1:4/4:1/1:8/8:1
+    assert out["extreme1by8"] == "1408x11264", out["extreme1by8"]
+    assert out["nano2Extreme1by8"] == "1536x12288", out["nano2Extreme1by8"]
+
+    # 4) 模型识别：带 "/" 的通道名不算
+    assert out["is3"] and out["is3Gemini"]
+    assert not out["is3Slash"] and not out["is3OnNano2"]
+
+    # 5) 后端：8K 门控 + 比例白名单
+    sys.path.insert(0, ROOT)
+    import main as backend
+
+    assert backend.is_nano_banana_3_model("nano-banana-3")
+    assert backend.is_nano_banana_3_model("gemini-nano-banana-3")
+    assert not backend.is_nano_banana_3_model("nano-banana-2.1")
+    assert not backend.is_nano_banana_3_model("nano-banana/nano-banana-3")
+    assert backend.grsai_image_size("8k", "", "nano-banana-3") == "8K"
+    assert backend.grsai_image_size("8k", "", "nano-banana-2.1") == "1K"
+    assert backend.grsai_aspect_ratio("1:8", "", "nano-banana-3") == "1:8"
+    assert backend.grsai_aspect_ratio("1:8", "", "nano-banana-pro") != "1:8"
+
+    # 6) 两个前端的 8K 选项都只对 NB3 放开
+    canvas = io.open(os.path.join(ROOT, "static", "js", "smart-canvas.js"), encoding="utf-8").read()
+    assert "isNanoBanana3Model(settings.model)" in canvas
+    assert "onlineIsNano3Model(model) ? ['1k', '2k', '4k', '8k']" in online
+    # 默认模型就是 NB3 时，分辨率行也要随之重画（renderProviderControls 直接改 selectedModel）
+    assert "if(typeof renderResRows === 'function') renderResRows();" in online
+
+    print("OK nano-banana-3-spec")
+
+
+if __name__ == "__main__":
+    main()
