@@ -5759,6 +5759,8 @@ function setDynamicSetting(key, value){
         try { updateRunCreditsBadge(selectedNode()); } catch(e) {}
         try { syncCascadeRunButton(selectedNode()); } catch(e) {}
     }
+    // 换模型会改变「拆分为图层」是否可用（只有 nano-banana-3 有），跟着一起刷新
+    try { syncNb3SplitButton(selectedNode()); } catch(e) {}
     scheduleSave();
 }
 function closeAllSmartPopovers(){

@@ -198,6 +198,8 @@ def main():
     page = io.open(os.path.join(ROOT, "static", "smart-canvas.html"), encoding="utf-8").read()
     assert page.index('id="nb3SplitBtn"') < page.index('id="runBtn"')
     assert "function syncNb3SplitButton" in canvas and "nb3SplitBtn.disabled = !visible" in canvas
+    # 换模型/换通道后要立刻刷新按钮，否则选完 nano-banana-3 还是看不到它
+    assert "try { syncNb3SplitButton(selectedNode()); } catch(e) {}" in canvas
     css = io.open(os.path.join(ROOT, "static", "css", "smart-canvas.css"), encoding="utf-8").read()
     assert ".nb3-split-btn" in css, "拆分请求不应再带输入框里的旧提示词"
 
