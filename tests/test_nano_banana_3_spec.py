@@ -201,6 +201,24 @@ def main():
     css = io.open(os.path.join(ROOT, "static", "css", "smart-canvas.css"), encoding="utf-8").read()
     assert ".nb3-split-btn" in css, "拆分请求不应再带输入框里的旧提示词"
 
+    # 8) syncNb3SplitButton 不能引用未声明的 runSettings（2026-12-10 事故：输入栏整块消失）
+    import subprocess
+    probe = os.path.join(ROOT, "output", "_btn_probe.js")
+    js_src = canvas[canvas.index("function syncNb3SplitButton"):canvas.index("function mergeSmartNode")]
+    io.open(probe, "w", encoding="utf-8").write(
+        "const settings={model:'nano-banana-3'};"
+        "const isNanoBanana3Model=m=>/nano-banana-3/i.test(String(m||''));"
+        "const selectedNode=()=>({id:'a',images:[{url:'/assets/x.png'}]});"
+        "const nb3SplitBtn={style:{},dataset:{},disabled:false};"
+        + js_src + "syncNb3SplitButton(selectedNode());"
+        "if(nb3SplitBtn.style.display!=='inline-flex') throw new Error('display');"
+        "console.log('ok');"
+    )
+    node_bin = "node"
+    res = subprocess.run([node_bin, probe], capture_output=True, text=True, cwd=ROOT)
+    assert res.returncode == 0 and "ok" in (res.stdout or ""), res.stderr[-400:]
+    os.remove(probe)
+
     # 7) 图层拆分接口：一次请求要把上游返回的每一层都吐出来（背景 + 透明前景）
     import asyncio
 

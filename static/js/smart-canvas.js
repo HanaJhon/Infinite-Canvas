@@ -7487,7 +7487,7 @@ function syncRunButtonState(node=selectedNode()){
 // 别的模型上游没有这个能力，露出来只会点出一堆失败卡。
 function syncNb3SplitButton(node=selectedNode()){
     if(!nb3SplitBtn) return;
-    const model = String(runSettings?.model || settings.model || '');
+    const model = String(settings.model || '');
     const hasImage = Boolean(node?.images?.[0]?.url);
     const visible = isNanoBanana3Model(model) && hasImage;
     nb3SplitBtn.style.display = visible ? 'inline-flex' : 'none';
