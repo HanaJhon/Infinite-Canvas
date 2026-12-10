@@ -2122,10 +2122,14 @@ async function runNanoBanana3LayerSplit(node, index){
         scheduleSave();
         toast('图层拆分失败：' + (message || '未知错误'));
     };
+    // 通道一次出多层要 1~3 分钟（Grsai 异步 + 轮询），别让请求无限期挂着
+    const ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 8 * 60 * 1000) : null;
     try{
         const res = await fetch('/api/nano-banana-3/split-layers', {
             method:'POST',
             headers:{'Content-Type':'application/json'},
+            signal: ctrl ? ctrl.signal : undefined,
             body: JSON.stringify({
                 image_url: src.url,
                 provider_id: settings.provider_id || '',
@@ -2156,7 +2160,9 @@ async function runNanoBanana3LayerSplit(node, index){
         scheduleSave();
         toast(`已放入 ${urls.length} 张图层`);
     }catch(err){
-        fail(err?.message || err);
+        fail(err?.name === 'AbortError' ? '等了 8 分钟通道还没返回，已放弃（图可能仍在上游生成）' : (err?.message || err));
+    }finally{
+        if(timer) clearTimeout(timer);
     }
 }
 function clearPromptInput(options={}){
