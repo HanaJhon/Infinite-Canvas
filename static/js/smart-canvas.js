@@ -30,6 +30,7 @@ const mentionPreview = document.getElementById('mentionPreview');
 const engineSelect = document.getElementById('engineSelect');
 const dynamicParams = document.getElementById('dynamicParams');
 const runBtn = document.getElementById('runBtn');
+const nb3SplitBtn = document.getElementById('nb3SplitBtn');
 const cascadeRunBtn = document.getElementById('cascadeRunBtn');
 const fileInput = document.getElementById('fileInput');
 const apiKindToggle = document.getElementById('apiKindToggle');
@@ -7478,9 +7479,22 @@ function syncRunButtonState(node=selectedNode()){
     // 只在“当前选中节点自己”忙时禁用运行：节点正在生成/排队，或它本身是正在跑的循环。
     // 不再因为“画布上有任意循环/级联在跑”就全局禁用——跑循环时仍可对其他节点点生成。
     runBtn.disabled = !isSmartRunnableNode(node) || smartNodeInFlight(node) || smartCascadeIsLoopRunning(node?.id);
+    syncNb3SplitButton(node);
     updateRunCreditsBadge(node);
     loadCreditsPublic();
 }
+// nano-banana-3 专享的「拆分为图层」：贴在运行按钮左边，只在选中的是带图节点且模型是 NB3 时出现。
+// 别的模型上游没有这个能力，露出来只会点出一堆失败卡。
+function syncNb3SplitButton(node=selectedNode()){
+    if(!nb3SplitBtn) return;
+    const model = String(runSettings?.model || settings.model || '');
+    const hasImage = Boolean(node?.images?.[0]?.url);
+    const visible = isNanoBanana3Model(model) && hasImage;
+    nb3SplitBtn.style.display = visible ? 'inline-flex' : 'none';
+    nb3SplitBtn.disabled = !visible || Boolean(node?.pending);
+    if(visible) nb3SplitBtn.dataset.nodeId = node.id;
+}
+
 function mergeSmartNode(local, remote){
     const images = mergeSmartImageLists(local.images, remote.images);
     const localDone = smartNodeHasCompletedResult(local);
@@ -28060,6 +28074,14 @@ if(promptResize){
     });
 }
 runBtn.onclick = runGeneration;
+if(nb3SplitBtn){
+    nb3SplitBtn.onclick = e => {
+        e.stopPropagation();
+        const node = selectedNode() || nodes.find(n => n.id === nb3SplitBtn.dataset.nodeId);
+        if(!node?.images?.[0]?.url){ toast('先选中一张图再拆分'); return; }
+        runNanoBanana3LayerSplit(node, 0);
+    };
+}
 cascadeRunBtn.onclick = () => {
     const node = selectedNode();
     const loopId = resolveSmartCascadeLoop(node?.id)?.node?.id || '';

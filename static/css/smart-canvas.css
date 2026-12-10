@@ -1191,6 +1191,10 @@ video.node-img { object-fit:cover; background:#0f172a; }
 .run-btn span { white-space:nowrap; }
 .run-btn i,.run-btn svg { width:var(--ctrl-icon) !important; height:var(--ctrl-icon) !important; stroke-width:2; flex:0 0 auto; }
 .run-btn:disabled { opacity:.55; cursor:wait; }
+/* nano-banana-3 专享的「拆分为图层」：和运行按钮并排，靠颜色区分主次（青绿=能力的入口） */
+.nb3-split-btn { width:auto; padding:0 12px; gap:6px; background:#0f766e; color:#ecfeff; }
+.nb3-split-btn:hover:not(:disabled) { background:#115e59; box-shadow:0 6px 14px rgba(15,118,110,.28); }
+.nb3-split-btn:disabled { opacity:.5; cursor:not-allowed; }
 /* 积分徽标：模型配了单价才出现，跟在「运行 / 生成」文字后面 */
 .run-credit-badge { display:inline-flex; align-items:center; gap:2px; margin-left:2px; padding:0 5px; height:16px; border-radius:999px;
     background:rgba(183,121,31,.16); color:#a15c00; font-size:9.5px; font-weight:800; line-height:1; letter-spacing:.01em; white-space:nowrap; }

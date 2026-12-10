@@ -193,7 +193,13 @@ def main():
     nb3_prompt = getattr(backend, "NB3_LAYER_SPLIT_PROMPT", "")
     # 2026-12-10 实测：同一通道上自然语言一句话能出多层，分条命令式反而失败
     assert nb3_prompt == "帮我把该图片里面的主要对象单独拆分出来，并且透明背景。"
-    assert "prompt: ''," in canvas, "拆分请求不应再带输入框里的旧提示词"
+    assert "prompt: ''," in canvas
+    # 拆分为图层贴在运行按钮左边，只在 NB3 + 带图节点时出现
+    page = io.open(os.path.join(ROOT, "static", "smart-canvas.html"), encoding="utf-8").read()
+    assert page.index('id="nb3SplitBtn"') < page.index('id="runBtn"')
+    assert "function syncNb3SplitButton" in canvas and "nb3SplitBtn.disabled = !visible" in canvas
+    css = io.open(os.path.join(ROOT, "static", "css", "smart-canvas.css"), encoding="utf-8").read()
+    assert ".nb3-split-btn" in css, "拆分请求不应再带输入框里的旧提示词"
 
     # 7) 图层拆分接口：一次请求要把上游返回的每一层都吐出来（背景 + 透明前景）
     import asyncio
