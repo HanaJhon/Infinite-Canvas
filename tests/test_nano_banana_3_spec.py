@@ -190,6 +190,12 @@ def main():
     # 项目里的 GPT 式「拆分图层」门禁保持原样；NB3 走独立的官方图层拆分链路
     assert "if(isNanoBanana3Model(settings.model)) return true;" not in canvas
     assert "/api/nano-banana-3/split-layers" in canvas
+    online_page = io.open(os.path.join(ROOT, "static", "online.html"), encoding="utf-8").read()
+    assert 'id="splitSubjectBtn"' in online_page and '/api/nano-banana-3/split-layers' in online_page
+    assert 'function syncOnlineSplitBtn' in online_page and 'onlineFirstRefImage' in online_page
+    # 只在「nano-banana-3 + 有参考图」时出现；模型/参考图变化都要重判
+    assert "onlineIsNano3Model(selectedModel) && !!onlineFirstRefImage()" in online_page
+    assert 'try { syncOnlineSplitBtn(); } catch(e) {}' in online_page
     # 顶部菜单不再挂 NB3 入口，只在运行按钮左边留「主体拆分」
     assert "key:'nb3SplitLayers'" not in canvas
     i18n_src = io.open(os.path.join(ROOT, "static", "js", "i18n", "smart-canvas.js"), encoding="utf-8").read()
