@@ -21749,10 +21749,10 @@ async def build_online_image_result(payload: OnlineImageRequest):
 #   · 一次请求返回**多张同画布尺寸**的 RGBA PNG：第 1 张是不透明背景，其后是各主体透明层
 #   · 图层数量由提示词决定（官方示例 3–6 层），没有单独的数量参数
 #   · 透明输出只出 PNG
-NB3_LAYER_SPLIT_PROMPT = (
-    "把这张图拆分成可独立编辑的多个图层：第一张是不透明的完整背景底图，"
-    "其后每个主体各自一层，全部与原图**同画布尺寸**、位置和遮挡关系保持不变，前景层为透明背景 PNG。"
-)
+# 用自然语言一句话，别写成工程指令清单：2026-12-10 实测同一条通道上
+# 「帮我把该图片里面的动物单独拆分出来，并且透明背景」能出多层，
+# 换成分条命令式提示词反而失败。改这句请先按这条通路实跑一次再动。
+NB3_LAYER_SPLIT_PROMPT = "帮我把该图片里面的主要对象单独拆分出来，并且透明背景。"
 
 class NanoBanana3SplitLayersRequest(BaseModel):
     image_url: str = ""

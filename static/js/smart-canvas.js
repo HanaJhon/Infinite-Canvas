@@ -2102,7 +2102,7 @@ function setPromptText(text){
 async function runNanoBanana3LayerSplit(node, index){
     const src = node?.images?.[index];
     if(!src?.url){ toast('这张图不能拆分'); return; }
-    const extra = String(promptInput?.innerText || promptInput?.textContent || '').trim();
+    // 拆分用固定的系统提示词：输入框里可能还是上一次的生成提示词，混进来会把分层意图冲掉
     const baseX = (node.x || 0) + (node.w || 420) + 80;
     const baseY = node.y || 0;
     const placeholder = createImageNodeAt({x: baseX, y: baseY + 120}, []);
@@ -2134,7 +2134,7 @@ async function runNanoBanana3LayerSplit(node, index){
                 image_url: src.url,
                 provider_id: settings.provider_id || '',
                 model: settings.model,
-                prompt: extra,
+                prompt: '',
                 resolution: settings.resolution || '2k',
             }),
         });

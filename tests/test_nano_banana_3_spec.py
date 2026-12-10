@@ -191,7 +191,9 @@ def main():
     assert "if(isNanoBanana3Model(settings.model)) return true;" not in canvas
     assert "'nb3SplitLayers'" in canvas and "/api/nano-banana-3/split-layers" in canvas
     nb3_prompt = getattr(backend, "NB3_LAYER_SPLIT_PROMPT", "")
-    assert "同画布尺寸" in nb3_prompt and "透明" in nb3_prompt
+    # 2026-12-10 实测：同一通道上自然语言一句话能出多层，分条命令式反而失败
+    assert nb3_prompt == "帮我把该图片里面的主要对象单独拆分出来，并且透明背景。"
+    assert "prompt: ''," in canvas, "拆分请求不应再带输入框里的旧提示词"
 
     # 7) 图层拆分接口：一次请求要把上游返回的每一层都吐出来（背景 + 透明前景）
     import asyncio
