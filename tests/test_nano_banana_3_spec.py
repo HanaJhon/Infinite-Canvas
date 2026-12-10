@@ -164,7 +164,36 @@ def main():
     assert "nanoBanana3Has8k()" in canvas and "providerIsGrsaiChannel" in canvas
     # NB3 只开放「背景=透明」这一行，拆分图层入口也放给 NB3
     assert "const nb3Only = isNanoBanana3Model(runSettings?.model);" in canvas
-    assert "if(isNanoBanana3Model(settings.model)) return true;" in canvas
+    # 项目里的 GPT 式「拆分图层」门禁保持原样；NB3 走独立的官方图层拆分链路
+    assert "if(isNanoBanana3Model(settings.model)) return true;" not in canvas
+    assert "'nb3SplitLayers'" in canvas and "/api/nano-banana-3/split-layers" in canvas
+    nb3_prompt = getattr(backend, "NB3_LAYER_SPLIT_PROMPT", "")
+    assert "同画布尺寸" in nb3_prompt and "透明" in nb3_prompt
+
+    # 7) 图层拆分接口：一次请求要把上游返回的每一层都吐出来（背景 + 透明前景）
+    import asyncio
+
+    async def fake_generate(prompt, size, quality, model, reference_images=None, provider_id="", resolution="", advanced=None, **kw):
+        assert "拆分" in prompt, prompt
+        assert advanced.get("background") == "transparent", advanced
+        raw = {"data": {"result": {"images": ["https://x/bg.png", "https://x/l1.png", "https://x/l2.png"]}}}
+        return {"type": "url", "value": "https://x/bg.png"}, raw
+
+    original = backend.generate_ai_image
+    backend.generate_ai_image = fake_generate
+    try:
+        req = backend.NanoBanana3SplitLayersRequest(image_url="https://x/src.png", model="nano-banana-3")
+        out = asyncio.run(backend.nano_banana_3_split_layers(req))
+        assert out["images"] == ["https://x/bg.png", "https://x/l1.png", "https://x/l2.png"], out
+        assert out["background"] == "https://x/bg.png" and out["layers"] == ["https://x/l1.png", "https://x/l2.png"]
+        try:
+            asyncio.run(backend.nano_banana_3_split_layers(
+                backend.NanoBanana3SplitLayersRequest(image_url="https://x/src.png", model="nano-banana-2.1")))
+            raise AssertionError("非 NB3 模型应该被拒绝")
+        except backend.HTTPException as exc:
+            assert exc.status_code == 400
+    finally:
+        backend.generate_ai_image = original
     assert "onlineNano3Has8k(model) ? ['1k', '2k', '4k', '8k']" in online
     # 默认模型就是 NB3 时，分辨率行也要随之重画（renderProviderControls 直接改 selectedModel）
     assert "if(typeof renderResRows === 'function') renderResRows();" in online

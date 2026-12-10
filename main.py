@@ -21723,6 +21723,51 @@ async def build_online_image_result(payload: OnlineImageRequest):
         asyncio.run_coroutine_threadsafe(manager.broadcast_new_image(result), GLOBAL_LOOP)
     return result
 
+# ── nano-banana-3 图层拆分（官方能力，独立于项目里的「拆分图层」GPT 流程）─────────
+# 官方文档（Gemini 平台 / Vertex 「使用 Gemini 生成透明图片和图层」）：
+#   · 一次请求返回**多张同画布尺寸**的 RGBA PNG：第 1 张是不透明背景，其后是各主体透明层
+#   · 图层数量由提示词决定（官方示例 3–6 层），没有单独的数量参数
+#   · 透明输出只出 PNG
+NB3_LAYER_SPLIT_PROMPT = (
+    "把这张图拆分成可独立编辑的多个图层：第一张是不透明的完整背景底图，"
+    "其后每个主体各自一层，全部与原图**同画布尺寸**、位置和遮挡关系保持不变，前景层为透明背景 PNG。"
+)
+
+class NanoBanana3SplitLayersRequest(BaseModel):
+    image_url: str = ""
+    provider_id: str = "comfly"
+    model: str = "nano-banana-3"
+    prompt: str = ""
+    resolution: str = "2k"
+
+@app.post("/api/nano-banana-3/split-layers")
+async def nano_banana_3_split_layers(req: NanoBanana3SplitLayersRequest):
+    """nano-banana-3 专属：一次生成返回「背景底图 + 多个透明前景层」。"""
+    if not is_nano_banana_3_model(req.model):
+        raise HTTPException(status_code=400, detail="图层拆分仅支持 nano-banana-3")
+    source = str(req.image_url or "").strip()
+    if not source:
+        raise HTTPException(status_code=400, detail="缺少要拆分的图片")
+    prompt = (str(req.prompt or "").strip() + "\n\n" if str(req.prompt or "").strip() else "") + NB3_LAYER_SPLIT_PROMPT
+    reference_images = [{"url": source, "name": "layer_source.png", "kind": "image"}]
+    image, raw = await generate_ai_image(
+        prompt, "", "high", req.model,
+        reference_images=reference_images,
+        provider_id=req.provider_id,
+        resolution=req.resolution,
+        advanced={"background": "transparent"},
+    )
+    urls = []
+    try:
+        urls = [item.get("value") for item in extract_images(raw) if item.get("type") == "url" and item.get("value")]
+    except HTTPException:
+        urls = []
+    if not urls and isinstance(image, dict) and image.get("value"):
+        urls = [image["value"]]
+    if not urls:
+        raise HTTPException(status_code=502, detail="上游没有返回图层")
+    return {"images": urls, "background": urls[0], "layers": urls[1:]}
+
 @app.post("/api/online-image")
 async def online_image(payload: OnlineImageRequest):
     return await build_online_image_result(payload)

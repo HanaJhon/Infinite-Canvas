@@ -2095,6 +2095,39 @@ function setPromptInputLocked(locked){
 function setPromptText(text){
     promptInput.textContent = text || '';
 }
+/* nano-banana-3 图层拆分（官方：一次请求返回「不透明背景 + 多张同画布尺寸透明 PNG」）
+   和项目里那套 GPT 分析式拆分图层是两条独立链路，互不影响。 */
+async function runNanoBanana3LayerSplit(node, index){
+    const src = node?.images?.[index];
+    if(!src?.url){ toast('这张图不能拆分'); return; }
+    const extra = String(promptInput?.innerText || promptInput?.textContent || '').trim();
+    toast('图层拆分中…（官方一次返回背景 + 多层）');
+    try{
+        const res = await fetch('/api/nano-banana-3/split-layers', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({
+                image_url: src.url,
+                provider_id: settings.provider_id || '',
+                model: settings.model,
+                prompt: extra,
+                resolution: settings.resolution || '2k',
+            }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if(!res.ok) throw new Error(data.detail || data.error || ('HTTP ' + res.status));
+        const urls = (data.images || []).filter(Boolean);
+        if(!urls.length) throw new Error('上游没有返回图层');
+        const baseX = (node.x || 0) + (node.w || 420) + 80;
+        const baseY = node.y || 0;
+        urls.forEach((url, i) => {
+            createImageNodeAt({x: baseX + i * 48, y: baseY + i * 72}, [{url, name:`layer_${i}.png`}], {});
+        });
+        toast(`已放入 ${urls.length} 张图层`);
+    }catch(err){
+        toast('图层拆分失败：' + (err?.message || err));
+    }
+}
 function clearPromptInput(options={}){
     if(options.preserveDraft){
         promptInput.dataset.preserveDraftOnce = '1';
@@ -13161,6 +13194,8 @@ function smartNodeToolbarHtml(node){
         // 🚨 「拆分图层」只对 GPT 相关 LLM 开放（老板 2026-10-09）：不是 GPT 就**整条不显示**，
         //    而不是灰掉 —— 灰按钮点不动又不知道为啥，比没有更烦人。
         ...(splitLayersGptGateOpen() ? [{key:'splitLayers', icon:'layers', label:tr('smart.splitLayersAction'), enabled:canEditImage}] : []),
+        // nano-banana-3 官方图层拆分（一次出背景 + 多层透明前景），与上面的 GPT 拆分图层无关
+        ...(isNanoBanana3Model(settings.model) ? [{key:'nb3SplitLayers', icon:'layers', label:tr('smart.nb3SplitLayers') || '拆分为图层', enabled:canEditImage}] : []),
         ...(jimengImageProviderId() ? [{key:'upscale', icon:'maximize-2', label:tr('smart.jimengUpscaleAction'), enabled:canEditImage}] : []),
         {key:'download', icon:'download', label:'下载', enabled:true}
     ];
@@ -13240,6 +13275,10 @@ function runSmartNodeToolbarAction(nodeId, action){
         if(!agentOpen) toggleAgentPanel(true);
         const msg = agentSendNodeToAgent(node, index);
         if(msg) toast(msg);
+        return;
+    }
+    if(action === 'nb3SplitLayers'){
+        runNanoBanana3LayerSplit(node, index);
         return;
     }
     if(action === 'download'){
@@ -13421,9 +13460,6 @@ function splitLayersCurrentChatModel(){
 // 入口是否显示。配置里压根没有 GPT 对话模型 → 直接不显示（这功能确实用不了）。
 function splitLayersGptGateOpen(){
     if(!splitLayersGptProviders().length) return false;
-    // Grsai 公告 2026-12-10：nano-banana-3 支持图层拆分（提示词驱动）；
-    // 分析还是走 GPT 对话模型，所以仍然要求配置里有 GPT 通道。
-    if(isNanoBanana3Model(settings.model)) return true;
     return splitLayersIsGptModel(splitLayersCurrentChatModel());
 }
 
