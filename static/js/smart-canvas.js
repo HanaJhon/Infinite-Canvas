@@ -355,6 +355,7 @@ let suppressNodeClickUntil = 0;
 let textSelectionGuard = null;
 const UNDO_LIMIT = 40;
 const undoStack = [];
+const redoStack = [];
 let undoSuppressed = false;
 let pendingUndoSnapshot = null;
 // 已删除节点 id（墓碑）。冲突合并按并集恢复会把这些节点复活，墓碑把它们挡在合并之外；
@@ -415,10 +416,13 @@ function pushUndo(){
     if(!canvas) return;
     undoStack.push(snapshotForUndo());
     if(undoStack.length > UNDO_LIMIT) undoStack.shift();
+    redoStack.length = 0;
 }
 function performUndo(){
     if(!undoStack.length){ toast(tr('smart.toastNoUndo')); return; }
     const snap = undoStack.pop();
+    redoStack.push(snapshotForUndo());
+    if(redoStack.length > UNDO_LIMIT) redoStack.shift();
     undoSuppressed = true;
     deletedNodeIds.clear();
     nodes = snap.nodes;
@@ -432,6 +436,25 @@ function performUndo(){
     scheduleSave();
     undoSuppressed = false;
     toast(tr('smart.toastUndone'));
+}
+function performRedo(){
+    if(!redoStack.length){ toast(tr('smart.toastNoRedo')); return; }
+    undoStack.push(snapshotForUndo());
+    if(undoStack.length > UNDO_LIMIT) undoStack.shift();
+    const snap = redoStack.pop();
+    undoSuppressed = true;
+    deletedNodeIds.clear();
+    nodes = snap.nodes;
+    if(canvas) canvas.connections = snap.connections;
+    selectedId = snap.selectedId;
+    selectedIds = snap.selectedIds;
+    selectedImage = snap.selectedImage;
+    activeComposerSubject = null;
+    lastComposerNodeId = '';
+    render();
+    scheduleSave();
+    undoSuppressed = false;
+    toast(tr('smart.toastRedone'));
 }
 let comfyWorkflowCache = {};
 let cropState = null;
@@ -15226,16 +15249,67 @@ function createSplitNode(x, y){
     return node;
 }
 
+function splitNodeChromeHtml(){
+    return `<div class="split-card-chrome">
+        <div class="split-card-move" title="${escapeHtml(tr('smart.splitNodeMove'))}"><i data-lucide="move"></i></div>
+        <div class="split-card-tools">
+            <button type="button" class="split-card-tool" data-split-act="undo" title="${escapeHtml(tr('smart.splitNodeUndo'))}"><i data-lucide="undo-2"></i></button>
+            <button type="button" class="split-card-tool" data-split-act="redo" title="${escapeHtml(tr('smart.splitNodeRedo'))}"><i data-lucide="redo-2"></i></button>
+            <button type="button" class="split-card-tool danger" data-split-act="remove" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button>
+        </div>
+    </div>`;
+}
+
+// 选中某一层时贴着画板显示的「单层提示词 + 编辑」
+function splitNodeLayerUiHtml(node){
+    const selId = splitNodeSelection.get(node.id) || '';
+    const layer = (node.splitResult?.layers || []).find(l => l.id === selId);
+    if(!layer) return '';
+    const name = layer.name || tr('smart.splitLayersLayer');
+    return `<div class="split-layer-ui" data-split-layer-ui>
+        <div class="split-layer-head">
+            <span class="split-layer-name">${escapeHtml(name)}</span>
+            <div class="split-layer-tools">
+                <button type="button" class="split-layer-tool" data-split-layer-act="edit" title="${escapeHtml(tr('smart.splitLayerEdit'))}"><i data-lucide="pencil"></i></button>
+                <button type="button" class="split-layer-tool" data-split-layer-act="download" title="${escapeHtml(tr('smart.splitLayersDownload'))}"><i data-lucide="download"></i></button>
+            </div>
+        </div>
+        <div class="split-layer-prompt">
+            <input class="split-layer-prompt-input" type="text" data-split-layer-prompt placeholder="${escapeHtml(tr('smart.splitLayerPromptPh'))}">
+            <button type="button" class="split-layer-run" data-split-layer-act="run">${escapeHtml(tr('smart.splitLayerRun'))}</button>
+        </div>
+    </div>`;
+}
+
+function splitNodeSyncLayerUi(node, el){
+    const stage = el?.querySelector('.split-node-stage.is-done');
+    if(!stage) return;
+    let ui = stage.querySelector('.split-layer-ui');
+    const selId = splitNodeSelection.get(node.id) || '';
+    const layer = (node.splitResult?.layers || []).find(l => l.id === selId);
+    if(!layer){ ui?.remove(); return; }
+    if(!ui){
+        const wrap = document.createElement('div');
+        wrap.innerHTML = splitNodeLayerUiHtml(node);
+        ui = wrap.firstElementChild;
+        stage.appendChild(ui);
+        bindSplitLayerUi(ui, node, el);
+    }
+    const nameEl = ui.querySelector('.split-layer-name');
+    if(nameEl) nameEl.textContent = layer.name || tr('smart.splitLayersLayer');
+}
+
 function splitNodeBarHtml(node){
     const running = node.splitStatus === 'running';
     const hasInput = Boolean(splitNodeInputImage(node));
-    const canRun = hasInput && !running;
-    const runLabel = running ? tr('smart.splitLayersAnalyzing') : tr('smart.splitNodeStart');
+    const done = node.splitStatus === 'done' && Boolean(node.splitResult?.layers?.length);
+    const canRun = (done || hasInput) && !running;
+    const runLabel = running ? tr('smart.splitLayersAnalyzing') : done ? tr('smart.splitNodeExpand') : tr('smart.splitNodeStart');
     return `<div class="split-node-bar">
         <button class="split-node-step" type="button" data-split-act="dec" ${running ? 'disabled' : ''} title="${escapeHtml(tr('smart.splitNodeLess'))}">−</button>
         <span class="split-node-count">${escapeHtml(splitNodeLayerCountText(node))}</span>
         <button class="split-node-step" type="button" data-split-act="inc" ${running ? 'disabled' : ''} title="${escapeHtml(tr('smart.splitNodeMore'))}">+</button>
-        <button class="split-node-run" type="button" data-split-act="run" ${canRun ? '' : 'disabled'}>${escapeHtml(runLabel)}</button>
+        <button class="split-node-run" type="button" data-split-act="${done ? 'expand' : 'run'}" ${canRun ? '' : 'disabled'}>${escapeHtml(runLabel)}</button>
     </div>`;
 }
 
@@ -15259,6 +15333,7 @@ function splitNodeBodyHtml(node){
     if(status === 'done' && node.splitResult?.layers?.length){
         return `<div class="split-node-stage is-done">
             <div class="split-node-frame">${splitNodeBoardHtml(node)}</div>
+            ${splitNodeLayerUiHtml(node)}
         </div>`;
     }
     const src = splitNodeInputImage(node);
@@ -15463,11 +15538,177 @@ function splitNodeOnDragMove(event){
     }
 }
 
+// 单层图生图：结果按该层当前的框／角度／位置重新合成回「整幅画布透明层」，
+// 这样合并图、面板、展开三处都还是同一套「整幅 PNG + 框」的不变式。
+async function splitNodeLayerGenerate(node, layer, prompt){
+    const pick = splitLayersNb3Pick();
+    if(!pick) return toast(tr('smart.splitLayersNoProvider'));
+    const cw = Math.max(1, Math.round(Number(node.splitResult?.canvas?.width) || 0));
+    const ch = Math.max(1, Math.round(Number(node.splitResult?.canvas?.height) || 0));
+    toast(tr('smart.splitLayerGenerating'));
+    try{
+        const res = await fetch('/api/canvas-image-tasks', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                prompt,
+                provider_id: pick.provider_id,
+                model: pick.model,
+                size: '', aspect_ratio: '', resolution: '', n: 1,
+                reference_images: [{url: layer.url, name: layer.name || layer.id}]
+            })
+        });
+        if(!res.ok) throw new Error(await apiErrorText(res));
+        const task = await res.json();
+        const taskId = task.task_id;
+        if(!taskId) throw new Error(tr('smart.splitLayerGenerateFailed'));
+        const deadline = Date.now() + 20 * 60 * 1000;
+        let outUrl = '';
+        while(Date.now() < deadline){
+            await new Promise(r => setTimeout(r, 2500));
+            const poll = await fetch(`/api/canvas-image-tasks/${encodeURIComponent(taskId)}`);
+            if(!poll.ok) throw new Error(`HTTP ${poll.status}`);
+            const t = await poll.json();
+            if(t.status === 'succeeded'){
+                const urls = resultMediaUrls(t.result).map(item => typeof item === 'string' ? item : item?.url).filter(Boolean);
+                if(!urls.length) throw new Error(tr('smart.splitLayerGenerateFailed'));
+                outUrl = urls[0];
+                break;
+            }
+            if(t.status === 'failed') throw new Error(t.error || tr('smart.splitLayerGenerateFailed'));
+        }
+        if(!outUrl) throw new Error(tr('smart.splitLayersTimeout'));
+        const img = await splitLayersLoadImage(outUrl);
+        const cv = document.createElement('canvas');
+        cv.width = cw; cv.height = ch;
+        const ctx = cv.getContext('2d');
+        const e = layer.edit || {};
+        const b = layer.box;
+        ctx.translate(b.x + b.w / 2 + (Number(e.tx) || 0), b.y + b.h / 2 + (Number(e.ty) || 0));
+        ctx.rotate(((Number(e.rotate) || 0) * Math.PI) / 180);
+        ctx.scale((Number(e.sx) || 1) * (Number(e.scale) || 1), (Number(e.sy) || 1) * (Number(e.scale) || 1));
+        const k = Math.min(b.w / Math.max(1, img.naturalWidth), b.h / Math.max(1, img.naturalHeight));
+        const dw = Math.max(1, img.naturalWidth * k), dh = Math.max(1, img.naturalHeight * k);
+        ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+        const url = await splitLayersUploadCanvas(cv, 'split-layer-edit.png');
+        pushUndo();
+        layer.url = url;
+        layer.bbox = [0, 0, cw, ch];
+        layer.box = {x: 0, y: 0, w: cw, h: ch};
+        layer.edit = {tx: 0, ty: 0, scale: 1, sx: 1, sy: 1, rotate: 0, opacity: Number(e.opacity ?? 1)};
+        layer.editInit = {...layer.edit};
+        delete layer._alpha;
+        splitNodeSelection.set(node.id, layer.id);
+        await splitNodeMeasureLayers(node);
+        render();
+        scheduleSave();
+        toast(tr('smart.splitLayerGenerated'));
+    }catch(err){
+        toast(err?.message || String(err));
+    }
+}
+
+function splitNodeLayerCropUrl(layer, cw, ch){
+    return splitLayersLoadImage(layer.url).then(img => {
+        splitNodeEnsureLayer(layer, cw, ch);
+        const b = layer.box;
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(b.w));
+        cv.height = Math.max(1, Math.round(b.h));
+        cv.getContext('2d').drawImage(img, -b.x, -b.y);
+        return splitLayersUploadCanvas(cv, 'split-layer.png');
+    });
+}
+
+// 图层展开：每层裁到自己的框，在卡片右侧竖向铺成普通图片节点（可直接用全套图片编辑）
+async function splitNodeExpandLayers(node){
+    if(node.splitStatus !== 'done' || !node.splitResult?.layers?.length) return;
+    const cw = Math.max(1, Math.round(Number(node.splitResult.canvas?.width) || 0));
+    const ch = Math.max(1, Math.round(Number(node.splitResult.canvas?.height) || 0));
+    const layers = node.splitResult.layers.filter(l => l.url && !l.hidden);
+    if(!layers.length) return toast(tr('smart.splitNodeNoLayer'));
+    const rect = nodeRect(node);
+    const baseX = Math.round(rect.x + rect.width + 60);
+    let x = baseX, y = Math.round(rect.y), colH = 0;
+    const maxH = Math.max(360, window.innerHeight * 0.7);
+    toast(tr('smart.splitNodeExpanding'));
+    pushUndo();
+    try{
+        for(const layer of layers){
+            splitNodeEnsureLayer(layer, cw, ch);
+            const url = await splitNodeLayerCropUrl(layer, cw, ch);
+            const b = layer.box;
+            const k = Math.min(1, 340 / Math.max(1, b.w), 300 / Math.max(1, b.h));
+            const w = Math.max(80, Math.round(b.w * k));
+            const h = Math.max(60, Math.round(b.h * k));
+            if(y + h > rect.y + maxH && colH > 0){
+                x += colH + 36;
+                y = Math.round(rect.y);
+                colH = 0;
+            }
+            nodes.push({
+                id: (typeof uid === 'function' ? uid('img') : `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+                type: 'smart-image',
+                title: layer.name || tr('smart.splitLayersLayer'),
+                x, y, w, h,
+                images: [{url, kind: 'image', name: (layer.name || 'layer') + '.png'}]
+            });
+            y += h + 28;
+            colH = Math.max(colH, w);
+        }
+        render();
+        scheduleSave();
+        toast(tr('smart.splitNodeExpanded'));
+    }catch(err){
+        performUndo();
+        toast(err?.message || String(err));
+    }
+}
+
 function splitNodeOnDragEnd(){
     if(!splitNodeDrag) return;
     splitNodeDrag = null;
     commitPendingUndo();
     scheduleSave();
+}
+
+function bindSplitLayerUi(ui, node, el){
+    if(!ui || ui.__splitLayerBound) return;
+    ui.__splitLayerBound = true;
+    const currentLayer = () => {
+        const selId = splitNodeSelection.get(node.id) || '';
+        return (node.splitResult?.layers || []).find(l => l.id === selId) || null;
+    };
+    ui.addEventListener('pointerdown', event => event.stopPropagation());
+    ui.addEventListener('click', event => {
+        const btn = event.target.closest?.('[data-split-layer-act]');
+        if(!btn) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const layer = currentLayer();
+        if(!layer) return;
+        const act = btn.dataset.splitLayerAct;
+        if(act === 'run'){
+            const input = ui.querySelector('[data-split-layer-prompt]');
+            const prompt = String(input?.value || '').trim();
+            if(!prompt) return toast(tr('smart.splitLayersPromptEmpty'));
+            btn.disabled = true;
+            splitNodeLayerGenerate(node, layer, prompt).finally(() => { btn.disabled = false; });
+            return;
+        }
+        if(act === 'download'){
+            const a = document.createElement('a');
+            a.href = layer.url;
+            a.download = (layer.name || 'layer') + '.png';
+            a.target = '_blank';
+            a.click();
+            return;
+        }
+        if(act === 'edit'){
+            splitNodeExpandLayers(node).catch(() => {});
+            return;
+        }
+    });
 }
 
 function splitNodeBindBoard(boardEl, node){
@@ -15496,6 +15737,7 @@ function splitNodeBindBoard(boardEl, node){
             if(splitNodeSelection.get(node.id)){
                 splitNodeSelection.set(node.id, '');
                 boardEl.querySelectorAll('.split-node-layer.sel').forEach(x => x.classList.remove('sel'));
+                splitNodeSyncLayerUi(node, boardEl.closest('.image-node'));
             }
             return;
         }
@@ -15506,6 +15748,7 @@ function splitNodeBindBoard(boardEl, node){
             splitNodeSelection.set(node.id, layer.id);
             boardEl.querySelectorAll('.split-node-layer.sel').forEach(x => x.classList.remove('sel'));
             boardEl.querySelector(`.split-node-layer[data-split-layer-id="${CSS.escape(layer.id)}"]`)?.classList.add('sel');
+            splitNodeSyncLayerUi(node, boardEl.closest('.image-node'));
         }
         event.preventDefault();
         event.stopPropagation();
@@ -15742,6 +15985,15 @@ function bindSplitNodeControls(el, node){
                 return;
             }
             if(act === 'run') splitNodeRun(node);
+            if(act === 'expand') splitNodeExpandLayers(node);
+            if(act === 'undo') performUndo();
+            if(act === 'redo') performRedo();
+            if(act === 'remove'){
+                pushUndo();
+                deleteNode(node.id);
+                render();
+                scheduleSave();
+            }
         });
     });
     el.querySelectorAll('[data-split-card-resize]').forEach(handle => {
@@ -15775,6 +16027,7 @@ function bindSplitNodeControls(el, node){
         splitNodeFitBoard(el, node);
         splitNodeMeasureLayers(node);
         splitNodeBindBoard(boardEl, node);
+        splitNodeSyncLayerUi(node, el);
     }
     const canvasEl = el.querySelector('.split-node-merged-canvas');
     if(canvasEl) splitNodePaintMerged(canvasEl, node);
@@ -16508,6 +16761,7 @@ function render(){
             <div class="node-body">${body}</div>
             ${isSplit ? splitNodeBarHtml(node) : ''}
             ${isSplit ? splitNodeResizeHandlesHtml() : ''}
+            ${isSplit ? splitNodeChromeHtml() : ''}
             ${isCompactMember && (isPrompt || isLoop) ? '<div class="smart-group-member-grab" title="拖动移出分组"></div>' : ''}
             ${hint ? `<div class="node-hint">${hint}</div>` : ''}
             ${imgs.length || node.pending || isQueued || isJimengPending || isPrompt || isLoop || isLlm || isMinimax || is3D || isHy3d || isSmartGroup ? '<div class="node-resize-handle" data-resize="1"></div>' : ''}
@@ -28786,7 +29040,12 @@ window.addEventListener('keydown', e => {
     }
     if((e.ctrlKey || e.metaKey) && key === 'z' && !isEditableTarget(e.target)){
         e.preventDefault();
-        performUndo();
+        if(e.shiftKey) performRedo(); else performUndo();
+        return;
+    }
+    if((e.ctrlKey || e.metaKey) && key === 'y' && !isEditableTarget(e.target)){
+        e.preventDefault();
+        performRedo();
         return;
     }
     if((e.key === 'Delete' || e.key === 'Backspace') && (selectedId || selectedIds.length) && !isEditableTarget(e.target)){

@@ -3191,28 +3191,22 @@ a.smart3d-run { text-decoration:none; cursor:pointer; }
    卡片模板照上传节点：head（标题+删除）+ body（内框画板/来源图）+ hint，
    底部浮动条只放层数 + 开始拆分；双击仍然打开完整图层面板。
    完成态直接渲染各层 DOM，选中图层显示变换控件（位置/大小/角度）。 */
+/* 卡片本体就是图片：不铺白底/边框/上下栏，控制件全部走悬停浮层（2026-12-14） */
 .image-node.split-smart-node {
     padding: 0;
     display: flex;
     flex-direction: column;
-    background: var(--card, #fff);
-    border: 1px solid var(--line, #e5e7eb);
+    background: transparent;
+    border: 0;
     border-radius: 16px;
-    box-shadow: 0 12px 34px var(--shadow, rgba(15,23,42,.12));
+    box-shadow: none;
     overflow: visible;
 }
-.theme-dark .image-node.split-smart-node { background: var(--panel, #111827); border-color: var(--line, #334155); }
-.image-node.split-smart-node:hover { border-color: var(--strong, #334155); box-shadow: 0 10px 30px rgba(15,23,42,.08); }
-.image-node.split-smart-node.selected { border-color: var(--strong, #334155); box-shadow: 0 0 0 1px var(--strong, #334155), 0 14px 36px var(--shadow, rgba(15,23,42,.12)); }
-.split-smart-node:not(.empty-node) .node-head { display: flex; flex: 0 0 auto; }
-.split-smart-node:not(.empty-node) .node-title { display: block; }
-.split-smart-node:not(.empty-node) .node-actions { display: flex; }
-.split-smart-node:not(.empty-node) .node-delete { background: transparent; color: var(--muted, #64748b); border: 0; box-shadow: none; opacity: 1; }
-.split-smart-node:not(.empty-node) .node-delete:hover { color: #dc2626; background: #fee2e2; }
-.theme-dark .split-smart-node:not(.empty-node) .node-delete { color: #cbd5e1; }
-.split-smart-node .node-body { flex: 1 1 auto; min-height: 0; padding: 10px 10px 6px; display: flex; align-items: stretch; justify-content: stretch; overflow: hidden; background: transparent; }
+.theme-dark .image-node.split-smart-node { background: transparent; border: 0; }
+.image-node.split-smart-node:hover, .image-node.split-smart-node.selected { border: 0; box-shadow: none; }
+.split-smart-node .node-head, .split-smart-node .node-hint { display: none !important; }
+.split-smart-node .node-body { flex: 1 1 auto; min-height: 0; padding: 0; display: flex; align-items: stretch; justify-content: stretch; overflow: visible; background: transparent; }
 .split-smart-node .node-body > * { height: 100%; width: 100%; }
-.split-smart-node:not(.empty-node) .node-hint { display: block; flex: 0 0 auto; }
 
 .split-node-stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 14px; background: var(--soft, #f8fafc); }
 .split-node-source { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
@@ -3338,3 +3332,41 @@ body.smart-node-resize .split-card-resize { opacity: 1; }
 }
 .split-node-run:hover:not(:disabled) { background: #1d4ed8; }
 .split-node-run:disabled { background: #cbd5f5; color: #eef2ff; cursor: not-allowed; }
+
+/* ===== 拆分图层卡片：悬停控制 + 单层提示词（2026-12-14） ===== */
+.split-smart-node { background:transparent; border-color:transparent; box-shadow:none; padding:0; }
+.split-smart-node:hover, .split-smart-node.selected { border-color:transparent; box-shadow:none; }
+.split-smart-node .node-head { position:absolute; left:auto; right:8px; top:8px; min-height:0; padding:0; background:none; border:0; z-index:8; opacity:0; pointer-events:none; transition:opacity .14s ease; }
+.split-smart-node:hover .node-head, .split-smart-node.selected .node-head { opacity:1; pointer-events:auto; }
+.split-smart-node .node-head .node-title, .split-smart-node .node-hint { display:none; }
+.split-smart-node .node-actions { display:none; }
+.split-smart-node .node-body { padding:0; height:100%; }
+.split-smart-node .split-node-stage.is-done { position:relative; height:100%; }
+.split-smart-node .split-node-frame { position:absolute; inset:0; border-radius:14px; overflow:hidden; box-shadow:0 12px 30px var(--shadow); background:var(--soft); }
+.split-smart-node .split-node-bar { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); justify-content:center; background:rgba(255,255,255,.94); border:1px solid var(--line); border-radius:999px; padding:5px 7px; box-shadow:0 10px 24px rgba(15,23,42,.16); backdrop-filter:blur(10px); z-index:7; opacity:0; pointer-events:none; transition:opacity .14s ease; }
+.theme-dark .split-smart-node .split-node-bar { background:rgba(15,23,42,.9); }
+.split-smart-node:hover .split-node-bar, .split-smart-node.selected .split-node-bar, .split-smart-node.split-node-busy .split-node-bar { opacity:1; pointer-events:auto; }
+.split-card-chrome { position:absolute; inset:0; pointer-events:none; z-index:9; }
+.split-card-move { position:absolute; left:10px; top:10px; width:26px; height:26px; border-radius:8px; display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,.9); border:1px solid var(--line); color:var(--muted); cursor:move; opacity:0; pointer-events:auto; transition:opacity .14s ease; box-shadow:0 4px 12px rgba(15,23,42,.14); }
+.split-card-move i, .split-card-move svg { width:14px; height:14px; }
+.split-card-tools { position:absolute; right:10px; bottom:10px; display:flex; gap:4px; opacity:0; pointer-events:none; transition:opacity .14s ease; }
+.split-card-tool { width:26px; height:26px; border-radius:8px; display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,.9); border:1px solid var(--line); color:var(--muted); cursor:pointer; box-shadow:0 4px 12px rgba(15,23,42,.14); }
+.split-card-tool i, .split-card-tool svg { width:14px; height:14px; }
+.split-card-tool:hover { color:var(--text); border-color:var(--strong); }
+.split-card-tool.danger:hover { color:#dc2626; border-color:#dc2626; }
+.split-smart-node:hover .split-card-move, .split-smart-node:hover .split-card-tools,
+.split-smart-node.selected .split-card-move, .split-smart-node.selected .split-card-tools { opacity:1; pointer-events:auto; }
+.theme-dark .split-card-move, .theme-dark .split-card-tool { background:rgba(15,23,42,.86); }
+.split-layer-ui { position:absolute; left:50%; top:calc(100% + 10px); bottom:auto; transform:translateX(-50%); width:min(360px, 92vw); background:rgba(255,255,255,.96); border:1px solid var(--line); border-radius:12px; box-shadow:0 12px 30px rgba(15,23,42,.18); padding:7px; display:flex; flex-direction:column; gap:6px; z-index:8; cursor:default; }
+.theme-dark .split-layer-ui { background:rgba(15,23,42,.92); }
+.split-layer-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.split-layer-name { font-size:10.5px; font-weight:800; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.split-layer-tools { display:flex; gap:4px; }
+.split-layer-tool { width:22px; height:22px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--faint); display:flex; align-items:center; justify-content:center; cursor:pointer; }
+.split-layer-tool i, .split-layer-tool svg { width:12px; height:12px; }
+.split-layer-tool:hover { color:var(--text); border-color:var(--strong); }
+.split-layer-prompt { display:flex; gap:6px; }
+.split-layer-prompt-input { flex:1 1 auto; min-width:0; height:28px; border-radius:8px; border:1px solid rgba(148,163,184,.42); background:var(--soft); color:var(--text); font-size:11px; padding:0 8px; outline:none; }
+.split-layer-prompt-input:focus { border-color:var(--strong); background:var(--card); }
+.split-layer-run { flex:0 0 auto; height:28px; padding:0 10px; border-radius:8px; background:var(--strong); color:var(--strong-text); font-size:11px; font-weight:800; cursor:pointer; white-space:nowrap; }
+.split-layer-run:disabled { opacity:.5; cursor:wait; }

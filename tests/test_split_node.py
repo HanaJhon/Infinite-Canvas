@@ -86,6 +86,24 @@ def main():
         require(needle in i18n, "缺 i18n 键 smart.%s" % key)
     require('zh: "{count} 层"' in i18n and 'en: "{count} layers"' in i18n, "层数文案缺 {count} 占位")
 
+    # 8) 第二轮：悬停控制件 / 撤销恢复 / 单层提示词 / 图层展开（2026-12-14）
+    require("function splitNodeChromeHtml(" in js, "缺悬停控制件（移动 + 撤销/恢复/删除）")
+    require("done ? 'expand' : 'run'" in js, "完成态按钮没切到「图层展开」")
+    require("smart.splitNodeExpand" in js, "展开按钮缺 i18n 键引用")
+    require("function performRedo(" in js, "缺 redo 实现")
+    require("const redoStack = [];" in js, "缺 redo 栈")
+    require("function splitNodeLayerGenerate(" in js, "缺单层图生图")
+    require("function splitNodeExpandLayers(" in js, "缺图层展开（铺到画布）")
+    require("function splitNodeSyncLayerUi(" in js, "缺单层提示词条的按需同步")
+    # 卡片本体不能有上下栏
+    require(".split-smart-node .node-head, .split-smart-node .node-hint { display: none !important; }" in css,
+            "卡片仍有 head/hint 上下栏")
+    require("background: transparent;" in css and ".image-node.split-smart-node" in css, "卡片仍有白底")
+    for key in ["splitNodeExpand", "splitNodeMove", "splitNodeUndo", "splitNodeRedo",
+                "splitLayerPromptPh", "splitLayerRun", "splitLayerEdit", "splitLayerGenerating",
+                "splitNodeExpanded", "toastRedone"]:
+        require('"smart.%s": { zh: ' % key in i18n, "缺 i18n 键 smart.%s" % key)
+
     print("OK split-node-spec")
 
 
