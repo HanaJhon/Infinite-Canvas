@@ -64,7 +64,20 @@ def main():
                 ".split-node-spinner", ".split-node-merged-canvas", ".split-node-empty-title"]:
         require(cls in css, "缺样式 %s" % cls)
 
-    # 6) 文案（中英都要有，漏 en 会在英文界面露中文 key）
+    # 6) 卡片模板 / 等比缩放 / 图层变换控件（2026-12-14 老板反馈后加的）
+    for cls in [".split-card-resize", ".split-node-handle", ".split-node-layer.sel"]:
+        require(cls in css, "卡片样式缺 %s" % cls)
+    require("function splitNodeResizeHandlesHtml(" in js, "缺卡片缩放热区")
+    require("${isSplit ? splitNodeResizeHandlesHtml() : ''}" in js, "节点根元素没挂缩放热区")
+    require("if(node.type === 'smart-split' && resizeState.startW > 0 && resizeState.startH > 0){" in js, "缺拆分卡片等比缩放分支")
+    require("splitNodeFitBoard(el, node);" in js, "卡片缩放后没重算画板 fit")
+    require("async function splitNodeMeasureLayers(" in js, "图层内容盒测量未异步化")
+    require("layer.bbox = [ab.x, ab.y, ab.w, ab.h];" in js, "测量完没回写 bbox/box")
+    require("splitNodeBindBoard(boardEl, node);" in js, "完成态没绑定图层拖拽/变换")
+    require("function splitNodeHitLayer(" in js, "缺图层命中测试")
+    require("splitLayersLayerForStorage(" in js, "存储前没剥 _alpha 掩膜")
+
+    # 7) 文案（中英都要有，漏 en 会在英文界面露中文 key）
     keys = ["splitNodeTitle", "splitNodeCardSub", "splitNodeHint", "splitNodeStart",
             "splitNodeLayers", "splitNodeLess", "splitNodeMore", "splitNodeNeedInput",
             "splitNodeNeedInputSub", "splitNodeDoneHint"]

@@ -1345,8 +1345,19 @@ function mediaItemForStorage(item){
     delete clean._inlineVideoActive;
     return clean;
 }
+// 层上的 _alpha 是内存里的 alpha 掩膜（几十万像素），绝不能进画布 JSON / localStorage
+function splitLayersLayerForStorage(layer){
+    if(!layer || typeof layer !== 'object') return layer;
+    const out = {...layer};
+    delete out._alpha;
+    return out;
+}
 function canvasForStorage(){
-    const clean = JSON.parse(JSON.stringify(canvas || {}));
+    const src = canvas || {};
+    const nodes = Array.isArray(src.nodes) ? src.nodes.map(n => (n && n.splitResult && Array.isArray(n.splitResult.layers))
+        ? {...n, splitResult: {...n.splitResult, layers: n.splitResult.layers.map(splitLayersLayerForStorage)}}
+        : n) : src.nodes;
+    const clean = JSON.parse(JSON.stringify({...src, nodes}));
     clean.settings = settingsForStorage(canvasDefaultSmartSettings || initialSmartSettings);
     clean.deleted_node_ids = [...deletedNodeIds];
     // 日志预览的临时节点（编辑器打开期间临时塞进 nodes）绝不能被持久化，否则刷新后会留下幽灵节点。
@@ -9560,6 +9571,9 @@ function updateNodeElementDuringResize(node){
             media.style.height = `${mediaH}px`;
         }
     }
+    if(node.type === 'smart-split'){
+        splitNodeFitBoard(el, node);
+    }
     const active = selectedNode();
     if(active?.id === node.id) positionComposerForNode(active);
     updateSmartSaveWorkflowPosition();
@@ -14910,7 +14924,7 @@ function splitLayersBindOnce(){
         // 拖拽/缩放/旋转开始前留一份快照，松手后 ↺ 就能回到动手之前
         splitLayersPushHistory();
         const handle = event.target.closest('[data-split-handle]');
-        const center = {x:layer.box.x + layer.box.w / 2, y:layer.box.y + layer.box.h / 2};
+        const center = {x:layer.box.x + layer.box.w / 2 + (Number(layer.edit.tx) || 0), y:layer.box.y + layer.box.h / 2 + (Number(layer.edit.ty) || 0)};
         const point = splitLayersBoardPoint(event);
         // 四边控制点用：把指针偏移投影到该层**旋转后的轴向**上，作为拉伸倍率的基准
         const mode = handle ? handle.getAttribute('data-split-handle') : 'move';
@@ -15244,8 +15258,7 @@ function splitNodeBodyHtml(node){
     }
     if(status === 'done' && node.splitResult?.layers?.length){
         return `<div class="split-node-stage is-done">
-            <canvas class="split-node-merged-canvas"></canvas>
-            <div class="split-node-done-hint">${escapeHtml(tr('smart.splitNodeDoneHint'))}</div>
+            <div class="split-node-frame">${splitNodeBoardHtml(node)}</div>
         </div>`;
     }
     const src = splitNodeInputImage(node);
@@ -15257,6 +15270,264 @@ function splitNodeBodyHtml(node){
         </div>`;
     }
     return `<div class="split-node-stage is-idle"><img class="split-node-source" src="${escapeHtml(src.url)}" alt=""></div>`;
+}
+
+/* ---------- 卡片内图层：直接渲染各层 DOM，选中即可变换（位置/大小/角度） ---------- */
+const SPLIT_NODE_RESIZE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+const splitNodeSelection = new Map();
+let splitNodeDrag = null;
+let splitNodeDragBound = false;
+
+function splitNodeResizeHandlesHtml(){
+    return SPLIT_NODE_RESIZE_DIRS
+        .map(dir => `<div class="split-card-resize ${dir}" data-split-card-resize="${dir}"></div>`).join('');
+}
+
+function splitNodeEnsureLayer(layer, cw, ch){
+    if(!layer) return layer;
+    if(!layer.box){
+        if(layer.kind === 'text' && splitLayersIsPixelText(layer)){
+            layer.box = {x:0, y:0, w:cw, h:ch};
+        }else{
+            const bb = Array.isArray(layer.bbox) && layer.bbox.length >= 4 ? layer.bbox : null;
+            layer.box = bb
+                ? {x:Number(bb[0]) || 0, y:Number(bb[1]) || 0, w:Math.max(1, Number(bb[2]) || 1), h:Math.max(1, Number(bb[3]) || 1)}
+                : {x:0, y:0, w:cw, h:ch};
+        }
+    }
+    if(!layer.edit){
+        layer.edit = {tx:0, ty:0, scale:1, sx:1, sy:1, rotate:Number(layer.rotation) || 0, opacity:1};
+        layer.editInit = {...layer.edit};
+    }
+    return layer;
+}
+
+function splitNodeBoardHtml(node){
+    const result = node.splitResult || {};
+    const cw = Math.max(1, Math.round(Number(result.canvas?.width) || 0));
+    const ch = Math.max(1, Math.round(Number(result.canvas?.height) || 0));
+    const layers = (result.layers || []).slice()
+        .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0));
+    const selId = splitNodeSelection.get(node.id) || '';
+    const body = layers.map(layer => {
+        splitNodeEnsureLayer(layer, cw, ch);
+        const textNode = layer.kind === 'text' && !splitLayersIsPixelText(layer);
+        let inner = '';
+        if(textNode){
+            inner = splitLayersTextNodeHtml(layer);
+        }else if(layer.url){
+            const b = layer.box;
+            const full = !b.x && !b.y && Math.abs(b.w - cw) < 0.5 && Math.abs(b.h - ch) < 0.5;
+            const imgStyle = full ? ''
+                : ` style="position:absolute;left:${-b.x}px;top:${-b.y}px;width:${cw}px;height:${ch}px"`;
+            inner = `<img src="${escapeAttr(layer.url)}" alt="" draggable="false"${imgStyle}>`;
+        }
+        const handles = SPLIT_LAYERS_HANDLES.map(h =>
+            `<i class="split-node-handle ${h}" data-split-handle="${h}"></i>`).join('')
+            + '<i class="split-node-handle rot" data-split-handle="rot"></i>';
+        const cls = `split-node-layer${textNode ? ' text' : ''}${layer.hidden ? ' off' : ''}${layer.id === selId ? ' sel' : ''}`;
+        const style = `left:${layer.box.x}px;top:${layer.box.y}px;width:${layer.box.w}px;height:${layer.box.h}px;`
+            + `transform:${splitLayersTransformCss(layer.edit)};`
+            + `opacity:${Math.max(0, Math.min(1, Number(layer.edit.opacity ?? 1)))}`;
+        return `<div class="${cls}" data-split-layer-id="${escapeAttr(layer.id)}" style="${style}">${inner}${handles}</div>`;
+    }).join('');
+    return `<div class="split-node-board" data-split-node-board="${escapeAttr(node.id)}" style="width:${cw}px;height:${ch}px">${body}</div>`;
+}
+
+function splitNodeFitBoard(el, node){
+    const frame = el?.querySelector('.split-node-frame');
+    const board = el?.querySelector('.split-node-board');
+    if(!frame || !board || !node?.splitResult) return;
+    const cw = Math.max(1, Number(node.splitResult.canvas?.width) || 1);
+    const ch = Math.max(1, Number(node.splitResult.canvas?.height) || 1);
+    const fw = frame.clientWidth || 0;
+    const fh = frame.clientHeight || 0;
+    if(fw <= 0 || fh <= 0) return;
+    const fit = Math.min(fw / cw, fh / ch) || 1;
+    board.style.width = `${cw}px`;
+    board.style.height = `${ch}px`;
+    board.style.transform = `translate(-50%, -50%) scale(${fit})`;
+    board.style.setProperty('--sn-hs', String(1 / fit));
+}
+
+async function splitNodeMeasureLayers(node){
+    const layers = node?.splitResult?.layers;
+    if(!Array.isArray(layers)) return;
+    const pending = layers.filter(layer => layer?.url && !layer._alpha);
+    if(!pending.length) return;
+    const token = node.splitResult;
+    await Promise.all(pending.map(layer => splitLayersMeasureLayer(layer)));
+    // 等量完回来，节点/结果可能已被替换或删除
+    const live = nodes.find(n => n.id === node.id);
+    if(!live || live.splitResult !== token) return;
+    const cw = Math.max(1, Number(token.canvas?.width) || 1);
+    const ch = Math.max(1, Number(token.canvas?.height) || 1);
+    let changed = false;
+    for(const layer of layers){
+        const ab = layer?.alphaBox;
+        if(!ab) continue;
+        const ob = layer.box;
+        if(!ob || Math.abs(ob.x - ab.x) > 0.5 || Math.abs(ob.y - ab.y) > 0.5
+            || Math.abs(ob.w - ab.w) > 0.5 || Math.abs(ob.h - ab.h) > 0.5){
+            layer.bbox = [ab.x, ab.y, ab.w, ab.h];
+            layer.box = {x:ab.x, y:ab.y, w:ab.w, h:ab.h};
+            splitNodeEnsureLayer(layer, cw, ch);
+            changed = true;
+        }
+    }
+    if(!changed) return;
+    if(splitNodeDrag || live.splitStatus !== 'done'){ scheduleSave(); return; }
+    render();
+    scheduleSave();
+}
+
+function splitNodeBoardPoint(boardEl, node, clientX, clientY){
+    const rect = boardEl.getBoundingClientRect();
+    const cw = Math.max(1, Number(node?.splitResult?.canvas?.width) || 1);
+    const fit = rect.width > 0 ? rect.width / cw : 1;
+    return {x:(clientX - rect.left) / fit, y:(clientY - rect.top) / fit};
+}
+
+function splitNodeHitLayer(node, boardEl, clientX, clientY){
+    const result = node?.splitResult;
+    if(!Array.isArray(result?.layers)) return null;
+    const cw = Math.max(1, Number(result.canvas?.width) || 1);
+    const ch = Math.max(1, Number(result.canvas?.height) || 1);
+    const point = splitNodeBoardPoint(boardEl, node, clientX, clientY);
+    const ordered = result.layers.slice()
+        .sort((a, b) => (Number(b.z) || 0) - (Number(a.z) || 0));
+    for(const layer of ordered){
+        if(layer.hidden) continue;
+        splitNodeEnsureLayer(layer, cw, ch);
+        const box = layer.box;
+        const edit = layer.edit || {};
+        const cx = box.x + box.w / 2;
+        const cy = box.y + box.h / 2;
+        const dx = point.x - cx - (Number(edit.tx) || 0);
+        const dy = point.y - cy - (Number(edit.ty) || 0);
+        const rad = -(Number(edit.rotate) || 0) * Math.PI / 180;
+        const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
+        const sx = (Number(edit.scale) || 1) * (Number(edit.sx) || 1);
+        const sy = (Number(edit.scale) || 1) * (Number(edit.sy) || 1);
+        const u = box.x + rx / (sx || 1) + box.w / 2;
+        const v = box.y + ry / (sy || 1) + box.h / 2;
+        if(layer._alpha){
+            const a = layer._alpha;
+            const px = Math.floor(u * a.scale);
+            const py = Math.floor(v * a.scale);
+            if(px < 0 || py < 0 || px >= a.w || py >= a.h) continue;
+            if(a.data[(py * a.w + px) * 4 + 3] > 8) return layer;
+        }else if(u >= box.x && u <= box.x + box.w && v >= box.y && v <= box.y + box.h){
+            return layer;
+        }
+    }
+    return null;
+}
+
+function splitNodeOnDragMove(event){
+    if(!splitNodeDrag) return;
+    const d = splitNodeDrag;
+    const node = nodes.find(n => n.id === d.nodeId);
+    if(!node || !node.splitResult?.layers){ splitNodeDrag = null; return; }
+    const layer = node.splitResult.layers.find(l => l.id === d.layerId);
+    const el = world.querySelector(`.image-node[data-id="${CSS.escape(node.id)}"]`);
+    const boardEl = el?.querySelector('.split-node-board');
+    if(!layer || !layer.edit || !boardEl) return;
+    const e = layer.edit;
+    const point = splitNodeBoardPoint(boardEl, node, event.clientX, event.clientY);
+    if(d.mode === 'move'){
+        e.tx = d.edit.tx + (point.x - d.startPoint.x);
+        e.ty = d.edit.ty + (point.y - d.startPoint.y);
+    }else if(d.mode === 'rot'){
+        const angle = Math.atan2(point.y - d.center.y, point.x - d.center.x) * 180 / Math.PI;
+        e.rotate = Math.round((d.edit.rotate + (angle - d.startAngle)) * 10) / 10;
+    }else if(d.mode === 'n' || d.mode === 'e' || d.mode === 's' || d.mode === 'w'){
+        const rad = (Number(d.edit.rotate) || 0) * Math.PI / 180;
+        const axis = d.mode === 'e' || d.mode === 'w'
+            ? {x:Math.cos(rad), y:Math.sin(rad)}
+            : {x:-Math.sin(rad), y:Math.cos(rad)};
+        const proj = (p) => (p.x - d.center.x) * axis.x + (p.y - d.center.y) * axis.y;
+        const base = d.axisProj || 1;
+        const k = Math.max(0.05, Math.min(20, Math.abs(proj(point)) / Math.abs(base)));
+        if(d.mode === 'e' || d.mode === 'w') e.sx = Math.max(0.05, Math.min(20, d.edit.sx * k));
+        else e.sy = Math.max(0.05, Math.min(20, d.edit.sy * k));
+    }else{
+        const dist = Math.hypot(point.x - d.center.x, point.y - d.center.y);
+        e.scale = Math.max(0.05, Math.min(20, d.edit.scale * (dist / d.startDist)));
+    }
+    const layerEl = boardEl.querySelector(`.split-node-layer[data-split-layer-id="${CSS.escape(layer.id)}"]`);
+    if(layerEl){
+        layerEl.style.transform = splitLayersTransformCss(layer.edit);
+        layerEl.style.opacity = String(Math.max(0, Math.min(1, Number(layer.edit.opacity ?? 1))));
+    }
+}
+
+function splitNodeOnDragEnd(){
+    if(!splitNodeDrag) return;
+    splitNodeDrag = null;
+    commitPendingUndo();
+    scheduleSave();
+}
+
+function splitNodeBindBoard(boardEl, node){
+    if(!boardEl || boardEl.__splitBound) return;
+    boardEl.__splitBound = true;
+    if(!splitNodeDragBound){
+        splitNodeDragBound = true;
+        document.addEventListener('pointermove', splitNodeOnDragMove);
+        document.addEventListener('pointerup', splitNodeOnDragEnd);
+        document.addEventListener('pointercancel', splitNodeOnDragEnd);
+    }
+    boardEl.addEventListener('pointerdown', event => {
+        if(event.button !== 0) return;
+        const handleEl = event.target.closest?.('.split-node-handle');
+        let layer = null;
+        let mode = 'move';
+        if(handleEl){
+            mode = handleEl.getAttribute('data-split-handle') || 'move';
+            const layerEl = handleEl.closest('.split-node-layer');
+            const layerId = layerEl?.getAttribute('data-split-layer-id') || '';
+            layer = (node.splitResult?.layers || []).find(l => l.id === layerId) || null;
+        }else{
+            layer = splitNodeHitLayer(node, boardEl, event.clientX, event.clientY);
+        }
+        if(!layer){
+            if(splitNodeSelection.get(node.id)){
+                splitNodeSelection.set(node.id, '');
+                boardEl.querySelectorAll('.split-node-layer.sel').forEach(x => x.classList.remove('sel'));
+            }
+            return;
+        }
+        const cw = Math.max(1, Number(node.splitResult?.canvas?.width) || 1);
+        const ch = Math.max(1, Number(node.splitResult?.canvas?.height) || 1);
+        splitNodeEnsureLayer(layer, cw, ch);
+        if(splitNodeSelection.get(node.id) !== layer.id){
+            splitNodeSelection.set(node.id, layer.id);
+            boardEl.querySelectorAll('.split-node-layer.sel').forEach(x => x.classList.remove('sel'));
+            boardEl.querySelector(`.split-node-layer[data-split-layer-id="${CSS.escape(layer.id)}"]`)?.classList.add('sel');
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        capturePendingUndo();
+        const point = splitNodeBoardPoint(boardEl, node, event.clientX, event.clientY);
+        const center = {x:layer.box.x + layer.box.w / 2 + (Number(layer.edit.tx) || 0), y:layer.box.y + layer.box.h / 2 + (Number(layer.edit.ty) || 0)};
+        const rad = (Number(layer.edit.rotate) || 0) * Math.PI / 180;
+        const axis = (mode === 'e' || mode === 'w')
+            ? {x:Math.cos(rad), y:Math.sin(rad)}
+            : {x:-Math.sin(rad), y:Math.cos(rad)};
+        splitNodeDrag = {
+            nodeId: node.id,
+            layerId: layer.id,
+            mode,
+            startPoint: point,
+            center,
+            edit: {...layer.edit},
+            startAngle: Math.atan2(point.y - center.y, point.x - center.x) * 180 / Math.PI,
+            startDist: Math.hypot(point.x - center.x, point.y - center.y) || 1,
+            axisProj: (point.x - center.x) * axis.x + (point.y - center.y) * axis.y || 1
+        };
+    });
 }
 
 // 合并图：直接复用面板的合成实现（只有一份变换逻辑），临时借用面板 state，画完立刻还原。
@@ -15422,11 +15693,7 @@ function openSplitNodeLayerEditor(node){
     splitLayersRenderList();
     splitLayersRenderBoard();
     refreshIcons();
-    const record = splitLayersReadRecord(node.id, 0, splitLayersState.source);
-    if(record){
-        splitLayersRestoreRecord(record);
-        return;
-    }
+    // 卡片里的图层编辑和面板共用 node.splitResult；以节点为最新真相，旧 localStorage 记录不再覆盖它
     splitLayersState.canvas = {
         width: Number(node.splitResult?.canvas?.width) || 0,
         height: Number(node.splitResult?.canvas?.height) || 0
@@ -15477,12 +15744,38 @@ function bindSplitNodeControls(el, node){
             if(act === 'run') splitNodeRun(node);
         });
     });
+    el.querySelectorAll('[data-split-card-resize]').forEach(handle => {
+        handle.addEventListener('mousedown', event => {
+            if(event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const rect = nodeRect(node);
+            resizeState = {
+                id: node.id,
+                startX: event.clientX,
+                startY: event.clientY,
+                startW: rect.width,
+                startH: rect.height,
+                dir: handle.dataset.splitCardResize || 'se',
+                startNodeX: Number(node.x) || 0,
+                startNodeY: Number(node.y) || 0
+            };
+            document.body.classList.add('smart-node-resize');
+            capturePendingUndo();
+        });
+    });
     el.ondblclick = event => {
         event.stopPropagation();
         if(node.splitStatus !== 'done') return;
         event.preventDefault();
         openSplitNodeLayerEditor(node);
     };
+    const boardEl = el.querySelector('.split-node-board');
+    if(boardEl && node.splitStatus === 'done'){
+        splitNodeFitBoard(el, node);
+        splitNodeMeasureLayers(node);
+        splitNodeBindBoard(boardEl, node);
+    }
     const canvasEl = el.querySelector('.split-node-merged-canvas');
     if(canvasEl) splitNodePaintMerged(canvasEl, node);
 }
@@ -15706,7 +15999,7 @@ function splitLayersSaveRecord(){
             source: st.source,
             targetLayers: st.targetLayers,
             canvas: st.canvas,
-            layers: st.layers,
+            layers: st.layers.map(splitLayersLayerForStorage),
             selectedCanvasIds: st.selectedCanvasIds,
             meta: st.recordMeta || null
         };
@@ -16178,7 +16471,7 @@ function render(){
         const imgs = node.images || [];
         // 2026-10-29：LLM 节点改名为「文本生成节点」；老画布里存的是默认标题 'LLM'，这里懒迁移
         if(node.type === 'smart-llm' && node.title === 'LLM') node.title = '文本生成';
-        const title = node.type === 'smart-group' ? (node.title === '万能分组' ? '智能分组' : (node.title || '智能分组')) : node.type === 'smart-prompt' ? 'Prompt' : node.type === 'smart-loop' ? 'Loop' : node.type === 'smart-llm' ? (node.title || '文本生成') : node.type === 'smart-minimax' ? 'MiniMax H3' : isSmart3DNode(node) ? escapeHtml(tr('smart.3dTitle')) : isHy3dNode(node) ? escapeHtml(tr('smart.hy3dTitle')) : smartImageNodeTitle(node, imgs);
+        const title = node.type === 'smart-group' ? (node.title === '万能分组' ? '智能分组' : (node.title || '智能分组')) : node.type === 'smart-prompt' ? 'Prompt' : node.type === 'smart-loop' ? 'Loop' : node.type === 'smart-llm' ? (node.title || '文本生成') : node.type === 'smart-minimax' ? 'MiniMax H3' : isSmart3DNode(node) ? escapeHtml(tr('smart.3dTitle')) : isHy3dNode(node) ? escapeHtml(tr('smart.hy3dTitle')) : node.type === 'smart-split' ? escapeHtml(node.title || tr('smart.splitNodeTitle')) : smartImageNodeTitle(node, imgs);
         const scale = nodeScale(node);
         const layout = imageLayout(imgs, scale, node);
         const isPrompt = node.type === 'smart-prompt';
@@ -16209,11 +16502,12 @@ function render(){
         const html = `<div class="image-node ${isEmpty ? 'empty-node' : ''} ${isError ? 'node-error' : ''} ${isGroup ? 'group-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLlm ? 'smart-llm-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isMinimax ? 'minimax-smart-node' : ''} ${(is3D || isHy3d) ? 'smart3d-node' : ''} ${isHy3d ? 'smart-hy3d-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSplit ? 'split-smart-node' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;height:${layout.height}px">
 
             <div class="node-head"><div class="node-title">${title}</div>${headSub}<div class="node-actions">${deleteBtn}</div></div>
-            ${!isEmpty && !isGroup && !isMinimax && !is3D && !isHy3d ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
+            ${!isEmpty && !isGroup && !isMinimax && !is3D && !isHy3d && !isSplit ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
             ${smartNodeToolbarHtml(node)}${smartGroupToolbarHtml(node)}
             ${runTimePillHtml(node)}
             <div class="node-body">${body}</div>
             ${isSplit ? splitNodeBarHtml(node) : ''}
+            ${isSplit ? splitNodeResizeHandlesHtml() : ''}
             ${isCompactMember && (isPrompt || isLoop) ? '<div class="smart-group-member-grab" title="拖动移出分组"></div>' : ''}
             ${hint ? `<div class="node-hint">${hint}</div>` : ''}
             ${imgs.length || node.pending || isQueued || isJimengPending || isPrompt || isLoop || isLlm || isMinimax || is3D || isHy3d || isSmartGroup ? '<div class="node-resize-handle" data-resize="1"></div>' : ''}
@@ -17722,7 +18016,7 @@ function bindNodeEvents(){
             const node = nodes.find(n => n.id === id);
             if(!node) return;
             const rect = nodeRect(node);
-            resizeState = {id, startX:e.clientX, startY:e.clientY, startW:rect.width, startH:rect.height};
+            resizeState = {id, startX:e.clientX, startY:e.clientY, startW:rect.width, startH:rect.height, dir:'se'};
             // 分组缩放：记录本次手势开始时所有成员的位置/尺寸快照与起始缩放，缩放过程按相对快照的比例实时计算，
             // 整体等比缩放+重排。用快照而非持久基准，移动成员后再缩放也不会回退到旧位置。
             if(isSmartGroupNode(node)){
@@ -17745,7 +18039,7 @@ function bindNodeEvents(){
         });
         const beginNodeDrag = e => {
             if(isSpaceDown) return; // 按住空格时左键一律交给画布平移，别拖节点
-            if(e.button !== 0 || e.target.closest('.mini-x, .smart-node-floating-menu, .node-resize-handle, .thumb-item, .node-port, .prompt-node-control, .prompt-node-output, .smart3d-stage, .smart3d-bar, .smart3d-raw, select, input, textarea, button')) return;
+            if(e.button !== 0 || e.target.closest('.mini-x, .smart-node-floating-menu, .node-resize-handle, .split-card-resize, .split-node-board, .split-node-layer, .split-node-handle, .thumb-item, .node-port, .prompt-node-control, .prompt-node-output, .smart3d-stage, .smart3d-bar, .smart3d-raw, select, input, textarea, button')) return;
             if(e.target.closest('.prompt-node-pill, textarea:not(.prompt-node-text)')) return;
             e.preventDefault(); e.stopPropagation();
             window.getSelection?.()?.removeAllRanges?.();
@@ -27816,6 +28110,31 @@ window.onmousemove = e => {
         const dy = (e.clientY - resizeState.startY) / viewport.scale;
         const minW = node.type === 'smart-prompt' ? 260 : node.type === 'smart-loop' ? 252 : node.type === 'smart-group' ? SMART_GROUP_MIN_WIDTH : 48;
         const minH = node.type === 'smart-prompt' ? 170 : node.type === 'smart-loop' ? 132 : node.type === 'smart-group' ? SMART_GROUP_MIN_HEIGHT : 48;
+        if(node.type === 'smart-split' && resizeState.startW > 0 && resizeState.startH > 0){
+            // 拆分卡片：拖哪条边/哪个角都等比缩放，反向边锚定不动
+            const dir = resizeState.dir || 'se';
+            const startW = resizeState.startW;
+            const startH = resizeState.startH;
+            const cands = [];
+            if(dir.includes('e')) cands.push((startW + dx) / startW);
+            if(dir.includes('w')) cands.push((startW - dx) / startW);
+            if(dir.includes('s')) cands.push((startH + dy) / startH);
+            if(dir.includes('n')) cands.push((startH - dy) / startH);
+            let ratio = cands.length
+                ? cands.reduce((best, r) => (Math.abs(r - 1) > Math.abs(best - 1) ? r : best), 1)
+                : 1;
+            const minRatio = Math.max(160 / startW, 130 / startH, 0.2);
+            ratio = Math.max(minRatio, Math.min(6, ratio));
+            const nextW = Math.round(startW * ratio);
+            const nextH = Math.round(startH * ratio);
+            node.w = nextW;
+            node.h = nextH;
+            node.scale = 1;
+            node.x = (Number(resizeState.startNodeX) || 0) + (dir.includes('w') ? startW - nextW : 0);
+            node.y = (Number(resizeState.startNodeY) || 0) + (dir.includes('n') ? startH - nextH : 0);
+            updateNodeElementDuringResize(node);
+            return;
+        }
         if(node.type === 'smart-group' && smartGroupImageRefs(node).some(ref => ref.item?.url)){
             // 图片分组：和普通节点一样直接改 w/h，缩略图网格按新尺寸实时重排。不要走下面的“成员缩放”那套，
             // 否则拖动过程里会按成员包围盒/缩放比例收缩，松手才回到拖动宽度（用户反馈的“变宽时先缩小”）。

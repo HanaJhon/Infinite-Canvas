@@ -108,7 +108,7 @@ body.smart-node-drag .image-wrap:hover .image-resolution-badge { opacity:0 !impo
 .image-node.history-group-node { border-color:rgba(148,163,184,.34); background:rgba(248,250,252,.66); }
 .theme-dark .image-node.history-group-node { border-color:rgba(148,163,184,.28); background:rgba(30,41,59,.28); }
 .image-node.selected { outline:0; }
-.image-node.selected:not(.empty-node):not(.group-node):not(.prompt-smart-node):not(.loop-smart-node):not(.minimax-smart-node):not(.smart-group-node):not(.smart3d-node):not(.smart-llm-node) { box-shadow:none; border-radius:12px; }
+.image-node.selected:not(.empty-node):not(.group-node):not(.prompt-smart-node):not(.loop-smart-node):not(.minimax-smart-node):not(.smart-group-node):not(.smart3d-node):not(.smart-llm-node):not(.split-smart-node) { box-shadow:none; border-radius:12px; }
 .image-node.selected:not(.empty-node):not(.group-node) .image-wrap > img:not(.node-mask-overlay), .image-node.selected:not(.empty-node):not(.group-node) .image-wrap > .node-img { border-color:var(--strong); box-shadow:0 0 0 1px var(--strong); }
 .image-node.group-node:hover, .image-node.group-node.selected { border-color:var(--strong); box-shadow:0 10px 30px rgba(15,23,42,.08); }
 .image-node.group-node.selected { box-shadow:0 0 0 1px var(--strong), 0 14px 36px var(--shadow); }
@@ -3188,16 +3188,38 @@ a.smart3d-run { text-decoration:none; cursor:pointer; }
 .theme-dark .color-swatch { background:#334155; }
 
 /* ---------- 拆分图层节点（2026-12-14）----------
-   节点里不放侧边栏：只有来源图 / 合并图 + 底部浮动条（层数 + 开始拆分）。
-   完整图层编辑在双击后打开的弹窗里（沿用 split-layers.css）。 */
-.split-smart-node .node-body { padding: 0; overflow: hidden; background: #f1f5f9; }
-.split-smart-node .node-body > * { height: 100%; }
+   卡片模板照上传节点：head（标题+删除）+ body（内框画板/来源图）+ hint，
+   底部浮动条只放层数 + 开始拆分；双击仍然打开完整图层面板。
+   完成态直接渲染各层 DOM，选中图层显示变换控件（位置/大小/角度）。 */
+.image-node.split-smart-node {
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--card, #fff);
+    border: 1px solid var(--line, #e5e7eb);
+    border-radius: 16px;
+    box-shadow: 0 12px 34px var(--shadow, rgba(15,23,42,.12));
+    overflow: visible;
+}
+.theme-dark .image-node.split-smart-node { background: var(--panel, #111827); border-color: var(--line, #334155); }
+.image-node.split-smart-node:hover { border-color: var(--strong, #334155); box-shadow: 0 10px 30px rgba(15,23,42,.08); }
+.image-node.split-smart-node.selected { border-color: var(--strong, #334155); box-shadow: 0 0 0 1px var(--strong, #334155), 0 14px 36px var(--shadow, rgba(15,23,42,.12)); }
+.split-smart-node:not(.empty-node) .node-head { display: flex; flex: 0 0 auto; }
+.split-smart-node:not(.empty-node) .node-title { display: block; }
+.split-smart-node:not(.empty-node) .node-actions { display: flex; }
+.split-smart-node:not(.empty-node) .node-delete { background: transparent; color: var(--muted, #64748b); border: 0; box-shadow: none; opacity: 1; }
+.split-smart-node:not(.empty-node) .node-delete:hover { color: #dc2626; background: #fee2e2; }
+.theme-dark .split-smart-node:not(.empty-node) .node-delete { color: #cbd5e1; }
+.split-smart-node .node-body { flex: 1 1 auto; min-height: 0; padding: 10px 10px 6px; display: flex; align-items: stretch; justify-content: stretch; overflow: hidden; background: transparent; }
+.split-smart-node .node-body > * { height: 100%; width: 100%; }
+.split-smart-node:not(.empty-node) .node-hint { display: block; flex: 0 0 auto; }
 
-.split-node-stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: #f1f5f9; }
+.split-node-stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 14px; background: var(--soft, #f8fafc); }
 .split-node-source { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
 
 .split-node-stage.is-idle.is-empty {
-    flex-direction: column; gap: 6px; padding: 22px; text-align: center;
+    flex-direction: column; gap: 6px; padding: 16px; text-align: center;
+    border: 1px dashed var(--line, #e2e8f0);
     background: repeating-linear-gradient(45deg, #f8fafc 0 10px, #f1f5f9 10px 20px);
 }
 .split-node-empty-icon { color: #94a3b8; display: inline-flex; }
@@ -3205,7 +3227,7 @@ a.smart3d-run { text-decoration:none; cursor:pointer; }
 .split-node-empty-title { font-size: 13px; font-weight: 600; color: #475569; }
 .split-node-empty-sub { font-size: 11.5px; line-height: 1.5; color: #94a3b8; max-width: 240px; }
 
-/* 完成态：合并图整幅铺满（棋盘格透出透明区域） */
+/* 完成态：棋盘格画板铺满，图层直接作为 DOM 呈现 */
 .split-node-stage.is-done {
     background-color: #fff;
     background-image:
@@ -3224,6 +3246,55 @@ a.smart3d-run { text-decoration:none; cursor:pointer; }
     font-size: 11px; opacity: 0; transition: opacity .18s ease; pointer-events: none;
 }
 .split-smart-node:hover .split-node-done-hint { opacity: 1; }
+
+.split-node-frame { position: absolute; inset: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.split-node-board { position: absolute; left: 50%; top: 50%; transform-origin: center center; }
+.split-node-layer { position: absolute; transform-origin: center center; user-select: none; touch-action: none; cursor: grab; }
+.split-node-layer:active { cursor: grabbing; }
+.split-node-layer > img { display: block; width: 100%; height: 100%; pointer-events: none; border: 0; border-radius: 0; max-width: none; max-height: none; object-fit: contain; }
+.split-node-layer.text { display: flex; align-items: flex-start; overflow: visible; }
+.split-node-layer .sl-text { display: block; width: 100%; white-space: pre; line-height: 1.15; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; pointer-events: none; }
+.split-node-layer.off { visibility: hidden; }
+.split-node-layer.sel { outline: calc(1.5px * var(--sn-hs, 1)) solid #60a5fa; outline-offset: 0; }
+
+.split-node-handle {
+    position: absolute;
+    width: calc(10px * var(--sn-hs, 1)); height: calc(10px * var(--sn-hs, 1));
+    border-radius: calc(2px * var(--sn-hs, 1));
+    background: #fff; border: calc(1.5px * var(--sn-hs, 1)) solid #2563eb;
+    box-sizing: border-box; opacity: 0; pointer-events: none;
+}
+.split-node-layer.sel .split-node-handle { opacity: 1; pointer-events: auto; z-index: 3; }
+.split-node-handle.nw { left: calc(-5px * var(--sn-hs, 1)); top: calc(-5px * var(--sn-hs, 1)); cursor: nwse-resize; }
+.split-node-handle.ne { right: calc(-5px * var(--sn-hs, 1)); top: calc(-5px * var(--sn-hs, 1)); cursor: nesw-resize; }
+.split-node-handle.sw { left: calc(-5px * var(--sn-hs, 1)); bottom: calc(-5px * var(--sn-hs, 1)); cursor: nesw-resize; }
+.split-node-handle.se { right: calc(-5px * var(--sn-hs, 1)); bottom: calc(-5px * var(--sn-hs, 1)); cursor: nwse-resize; }
+.split-node-handle.n { left: 50%; top: calc(-5px * var(--sn-hs, 1)); margin-left: calc(-5px * var(--sn-hs, 1)); cursor: ns-resize; }
+.split-node-handle.s { left: 50%; bottom: calc(-5px * var(--sn-hs, 1)); margin-left: calc(-5px * var(--sn-hs, 1)); cursor: ns-resize; }
+.split-node-handle.e { right: calc(-5px * var(--sn-hs, 1)); top: 50%; margin-top: calc(-5px * var(--sn-hs, 1)); cursor: ew-resize; }
+.split-node-handle.w { left: calc(-5px * var(--sn-hs, 1)); top: 50%; margin-top: calc(-5px * var(--sn-hs, 1)); cursor: ew-resize; }
+.split-node-handle.rot {
+    left: 50%; top: calc(-22px * var(--sn-hs, 1));
+    width: calc(11px * var(--sn-hs, 1)); height: calc(11px * var(--sn-hs, 1));
+    margin-left: calc(-5.5px * var(--sn-hs, 1));
+    border-radius: 50%; background: #2563eb; border-color: #fff; cursor: grab;
+}
+
+/* 卡片边缘/角的等比缩放热区：悬停或选中才亮，光标形状就是缩放指示 */
+.split-card-resize { position: absolute; z-index: 4; opacity: 0; transition: opacity .12s ease, background .12s ease; }
+.split-card-resize.nw { left: -4px; top: -4px; width: 10px; height: 10px; cursor: nwse-resize; }
+.split-card-resize.ne { right: -4px; top: -4px; width: 10px; height: 10px; cursor: nesw-resize; }
+.split-card-resize.sw { left: -4px; bottom: -4px; width: 10px; height: 10px; cursor: nesw-resize; }
+.split-card-resize.se { right: -4px; bottom: -4px; width: 10px; height: 10px; cursor: nwse-resize; }
+.split-card-resize.n { left: 12px; right: 12px; top: -4px; height: 8px; cursor: ns-resize; }
+.split-card-resize.s { left: 12px; right: 12px; bottom: -4px; height: 8px; cursor: ns-resize; }
+.split-card-resize.e { top: 10px; bottom: 10px; right: -4px; width: 8px; cursor: ew-resize; }
+.split-card-resize.w { top: 10px; bottom: 10px; left: -4px; width: 8px; cursor: ew-resize; }
+.split-smart-node:hover .split-card-resize,
+.split-smart-node.selected .split-card-resize { opacity: 1; }
+.split-card-resize:hover { background: rgba(96, 165, 250, .28); }
+body.smart-node-resize .split-card-resize { opacity: 1; }
+.split-smart-node .node-resize-handle { display: none; }
 
 /* 加载态：照「生成图片」的骨架卡片 */
 .split-node-stage.is-loading { flex-direction: column; overflow: hidden; }
@@ -3244,12 +3315,13 @@ a.smart3d-run { text-decoration:none; cursor:pointer; }
 
 /* 底部浮动条：层数步进 + 开始拆分（不可用=置灰） */
 .split-node-bar {
-    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+    position: relative; align-self: center; flex: 0 0 auto;
+    margin: 0 10px 8px;
     display: inline-flex; align-items: center; gap: 6px;
     padding: 6px 8px; border-radius: 999px;
     background: rgba(255, 255, 255, .96);
     border: 1px solid rgba(148, 163, 184, .35);
-    box-shadow: 0 10px 24px rgba(15, 23, 42, .16);
+    box-shadow: 0 8px 18px rgba(15, 23, 42, .12);
     z-index: 3; white-space: nowrap;
 }
 .split-node-step {
