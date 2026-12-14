@@ -49,9 +49,9 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     min-width: 0;
-    max-width: 62%;
+    max-width: none;
     font-size: 12.5px;
     font-weight: 700;
     color: #1f2937;
@@ -78,6 +78,104 @@
        直接裁掉最右边那个（也就是「铺到画布」），看起来就像「按钮不存在」。要缩让标题去缩。 */
     flex: 0 0 auto;
 }
+
+/* ---------- 单面板：标题栏里的步骤条（层数步进 + 开始 + 撤销重做） ---------- */
+
+.sl-head-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.sl-head-name {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+}
+
+.sl-head-name > #splitLayersTitle { white-space: nowrap; }
+
+.sl-head-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+}
+
+.sl-stepper {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 26px;
+    padding: 0 3px;
+    border-radius: 7px;
+    border: 1px solid rgba(15, 23, 42, .14);
+    background: #fff;
+}
+
+.sl-step-btn {
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: #475569;
+    cursor: pointer;
+}
+
+.sl-step-btn:hover { background: #eef1f5; }
+
+.sl-step-btn i, .sl-step-btn svg { width: 11px; height: 11px; }
+
+.sl-step-num {
+    min-width: 14px;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: #1f2937;
+    font-variant-numeric: tabular-nums;
+}
+
+.sl-step-unit { font-size: 10.5px; color: #94a3b8; margin-right: 2px; }
+
+.sl-start-btn { height: 26px; }
+
+.sl-history {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.sl-close { flex: 0 0 auto; }
+
+/* 隐藏的兜底下拉：不占布局，但 JS 依旧读写得到 */
+.sl-hidden-selects { display: none !important; }
+
+/* 空态提示：单面板没有预检层了，第一次进来要告诉用户「开始拆分」就在标题栏 */
+.sl-empty-hint {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 24px;
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #94a3b8;
+    pointer-events: none;
+}
+
+.sl-empty-hint[hidden] { display: none; }
+.sl-empty-hint i, .sl-empty-hint svg { width: 26px; height: 26px; opacity: .5; }
 
 .sl-btn {
     height: 26px;
@@ -760,12 +858,6 @@ body.studio-theme-dark .sl-board {
 
 .sl-layer.flash { animation: sl-flash .5s ease 2; }
 
-/* 精细编辑：切到 Photopea，画板整体让位 */
-.sl-pea { display: none; position: absolute; inset: 0; }
-.sl-pea iframe { display: block; width: 100%; height: 100%; border: 0; }
-.split-layers-stage.pea .sl-board { display: none; }
-.split-layers-stage.pea .sl-pea { display: block; }
-
 /* 缩略图上的「该层在整幅画面的位置」小方框 */
 .sl-spot {
     position: absolute;
@@ -794,10 +886,6 @@ body.studio-theme-dark .sl-board {
 
 .split-layers-overlay.show { display: flex; }
 
-/* 预检态（overlay 加 .prep）：先选层数再开跑，避免用错层数白跑一次模型 */
-.sl-prep { display: none; flex-direction: column; align-items: center; gap: 12px; }
-.split-layers-overlay.prep .sl-prep { display: flex; }
-.split-layers-overlay.prep .sl-progress { display: none; }
 .sl-progress { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 
 /* ---------- 失败卡片：卡在哪一步 + 原因 + 建议 ---------- */
@@ -833,31 +921,10 @@ body.studio-theme-dark .sl-board {
 .sl-fail-tried { font-size: 10.5px; color: #64748b; word-break: break-word; }
 .sl-fail .sl-btn { margin-top: 4px; }
 
-.sl-prep-title { font-size: 12.5px; font-weight: 700; letter-spacing: .02em; }
-.sl-prep-row { display: flex; align-items: center; gap: 8px; }
-
-/* 「分析模型 / 生图模型」两行的行首标签，固定宽度让两个下拉左边缘对齐 */
-.sl-prep-label {
-    width: 52px;
-    text-align: right;
-    font-size: 11px;
-    font-weight: 600;
-    color: #cbd5e1;
-    flex: 0 0 auto;
-}
-
 /* 模型名很长（如 gpt-5.6-terra-openai-compact），给一个能放下的宽度 */
 .sl-select.wide { width: 236px; }
 /* 通道名短，窄一点，跟 Agent 面板「通道 + 模型」两级联动的观感一致 */
 .sl-select.prov { width: 108px; }
-
-.sl-prep-hint {
-    max-width: 430px;
-    text-align: center;
-    font-size: 10.5px;
-    line-height: 1.65;
-    color: #94a3b8;
-}
 
 /* overlay 底是固定的深色，所以下拉不跟随主题，两套主题下都用深色 */
 .sl-select {

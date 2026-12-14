@@ -9,9 +9,8 @@ This folder contains third-party assets mirrored locally so the app can load wit
 - `js/three-0.160.0.module.js`: local mirror of `https://unpkg.com/three@0.160.0/build/three.module.js`
 - `js/three-gltf-loader.module.js`: local mirror of `https://unpkg.com/three@0.160.0/examples/jsm/loaders/GLTFLoader.js`（混元3D 节点的 GLB 加载；import 路径已改写为相对 `./three-0.160.0.module.js`，**必须从 `static/vendor/js/` 同目录解析**）
 - `js/three-buffer-geometry-utils.module.js`: local mirror of `https://unpkg.com/three@0.160.0/examples/jsm/utils/BufferGeometryUtils.js`（GLTFLoader 的唯一依赖，同上）
-- `js/photopea.min.js`: local mirror of `https://cdn.jsdelivr.net/npm/photopea@1.1.1/dist/photopea.min.js` (MIT, PhotopeaAPI by yikuansun). Promise wrapper around Photopea's Live Messaging API; the Photopea editor itself is loaded in an iframe from `https://www.photopea.com/#<config>`.
-  - ⚠️ **不要**直接打开裸 `https://www.photopea.com/` —— 那是营销落地页，不是编辑器。只有带 `#` 的地址才会启动编辑器；本项目所有调用点都显式传 config（见 `static/js/smart-canvas.js` 的 `SPLIT_LAYERS_PEA_CONFIG` / `SPLIT_LAYERS_PEA_FALLBACK_CONFIG`）。
-  - 本文件是上游镜像，**不要就地改**（改了就对不上 jsDelivr 的版本了）；需要换默认地址请从调用侧传 config。
+  - 2026-12-14：`js/photopea.min.js` 与 `static/photopea-viewer.html` 已随「在线 PS」入口一起删除 ——
+    拆分图层的精细编辑改成自研画板，不再嵌入外部编辑器。缺文件是本意，别从 CDN 补回来。
 
 ## CSS
 

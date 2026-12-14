@@ -13366,7 +13366,7 @@ function runSmartNodeToolbarAction(nodeId, action){
 }
 
 /* ==========================================================================
-   拆分图层：LLM 主导的拆图 + 合成（自研画板为主，Photopea 按需精细编辑）
+   拆分图层：nano-banana-3 一次出 N 层 + 自研画板编辑
    - 只对 **GPT 相关 LLM** 开放：入口由 splitLayersGptGateOpen() 决定显不显示，
      弹层里的「分析通道 / 分析模型」也只列 GPT 家族（见 splitLayersGptProviders）。
    - 关键提示词**内置在后端**（拆图规则 / 抠图品质规则 / PS 合成规则），
@@ -13374,7 +13374,8 @@ function runSmartNodeToolbarAction(nodeId, action){
    - 元素图层 PNG 是「全画布尺寸」，位置天然与原图一致，注入时不需要再定位；
      默认走「原图像素裁切」，只有 LLM 判定或本地去背失败时才自动调图像模型。
    - 文字层默认是「像素态」（原图裁出来的 PNG），切「编辑态」才用 TEXT 图层重建。
-   - 合成 / 导出分层 PSD 走 Photopea（内置 photopea.min.js，地址为 `#<config>` 形式）。
+   - 所有编辑 / 合成 / 导出都在自研画板上完成，不依赖任何外部编辑器
+     （2026-12-14 老板拍板删掉「在线 PS」入口，PSD 导出随之移除）。
    ========================================================================== */
 
 const SPLIT_LAYERS_POLL_MS = 1500;
@@ -13418,6 +13419,109 @@ const splitLayersState = {
 
 function splitLayersEl(id){ return document.getElementById(id); }
 
+/* ---------- 撤回 / 还原（快照栈）----------
+   只存「会被用户改动的字段」，不存 DOM 和图片缓存：
+   拖拽 / 缩放 / 旋转 / 变形 / 不透明度 / 显隐 / 排序 / 替换 / 文字参数 / 增删层。
+   30 步上限 —— 再多用户也不会按到那么深，倒是内存会先炸。 */
+const SPLIT_LAYERS_HISTORY_LIMIT = 30;
+const splitLayersHistory = {undo:[], redo:[]};
+
+function splitLayersSnapshot(){
+    return JSON.stringify({
+        layers: splitLayersState.layers.map(layer => ({
+            id:layer.id, name:layer.name, kind:layer.kind, z:layer.z,
+            bbox:layer.bbox, url:layer.url, method:layer.method,
+            hidden:!!layer.hidden, text:layer.text, textMode:layer.textMode,
+            font_size:layer.font_size, font_weight:layer.font_weight,
+            font_family:layer.font_family, italic:layer.italic, color:layer.color,
+            align:layer.align, letter_spacing:layer.letter_spacing, rotation:layer.rotation,
+            box:layer.box, edit:layer.edit ? {...layer.edit} : undefined,
+            editInit:layer.editInit ? {...layer.editInit} : undefined
+        })),
+        selectedId: splitLayersState.selectedId
+    });
+}
+
+function splitLayersRestoreSnapshot(raw){
+    let snap;
+    try{ snap = JSON.parse(raw); }catch(e){ return; }
+    splitLayersState.layers = (snap.layers || []).map(layer => ({
+        ...layer,
+        edit: layer.edit ? {...layer.edit} : undefined,
+        editInit: layer.editInit ? {...layer.editInit} : undefined
+    }));
+    splitLayersState.selectedId = splitLayersState.layers.some(l => l.id === snap.selectedId)
+        ? snap.selectedId : '';
+    splitLayersState.selectedCanvasIds = splitLayersState.selectedCanvasIds
+        .filter(id => splitLayersState.layers.some(l => l.id === id));
+    splitLayersRenderList();
+    splitLayersRenderBoard();
+    splitLayersUpdateHistoryButtons();
+}
+
+function splitLayersUpdateHistoryButtons(){
+    const undoBtn = splitLayersEl('splitLayersUndoBtn');
+    const redoBtn = splitLayersEl('splitLayersRedoBtn');
+    if(undoBtn) undoBtn.disabled = !splitLayersHistory.undo.length;
+    if(redoBtn) redoBtn.disabled = !splitLayersHistory.redo.length;
+}
+
+// 每次「改动之前」调一次。重复快照（连续 input 事件）直接丢，别把栈灌满。
+function splitLayersPushHistory(){
+    const snap = splitLayersSnapshot();
+    const last = splitLayersHistory.undo[splitLayersHistory.undo.length - 1];
+    if(snap === last) return;
+    splitLayersHistory.undo.push(snap);
+    if(splitLayersHistory.undo.length > SPLIT_LAYERS_HISTORY_LIMIT) splitLayersHistory.undo.shift();
+    splitLayersHistory.redo.length = 0;
+    splitLayersUpdateHistoryButtons();
+}
+
+function splitLayersResetHistory(){
+    splitLayersHistory.undo.length = 0;
+    splitLayersHistory.redo.length = 0;
+    splitLayersUpdateHistoryButtons();
+}
+
+function splitLayersUndo(){
+    if(splitLayersState.busy) return;
+    if(!splitLayersHistory.undo.length) return;
+    splitLayersHistory.redo.push(splitLayersSnapshot());
+    splitLayersRestoreSnapshot(splitLayersHistory.undo.pop());
+    if(splitLayersState.ready) splitLayersSaveRecord();
+    splitLayersSetStatus(tr('smart.splitLayersUndone'), '');
+}
+
+function splitLayersRedo(){
+    if(splitLayersState.busy) return;
+    if(!splitLayersHistory.redo.length) return;
+    splitLayersHistory.undo.push(splitLayersSnapshot());
+    splitLayersRestoreSnapshot(splitLayersHistory.redo.pop());
+    if(splitLayersState.ready) splitLayersSaveRecord();
+}
+
+// 标题栏的层数步进器：改完不必立刻重拆，点「开始拆分」才跑（改了就提示一下）
+function splitLayersStepCount(delta){
+    if(splitLayersState.busy) return;
+    const cur = Math.round(Number(splitLayersEl('splitLayersLayerSelect')?.value)) || splitLayersState.targetLayers;
+    const next = Math.max(SPLIT_LAYERS_MIN_LAYERS,
+        Math.min(SPLIT_LAYERS_MAX_LAYERS, (Number(cur) || SPLIT_LAYERS_MIN_LAYERS) + (Number(delta) || 0)));
+    if(next === cur) return;
+    const sel = splitLayersEl('splitLayersLayerSelect');
+    if(sel) sel.value = String(next);
+    splitLayersState.targetLayers = next;
+    splitLayersWriteTarget(next);
+    splitLayersSyncCountValue();
+    if(splitLayersState.layers.length){
+        splitLayersSetStatus(trf('smart.splitLayersCountChanged', {n:next}), '');
+    }
+}
+
+function splitLayersSyncCountValue(){
+    const el = splitLayersEl('splitLayersCountValue');
+    if(el) el.textContent = String(splitLayersState.targetLayers || SPLIT_LAYERS_MIN_LAYERS);
+}
+
 function splitLayersReadTarget(){
     try{
         const v = Math.round(Number(localStorage.getItem(SPLIT_LAYERS_COUNT_KEY)));
@@ -13447,9 +13551,11 @@ function splitLayersFillCountSelect(){
             const v = Math.round(Number(sel.value)) || SPLIT_LAYERS_MIN_LAYERS;
             splitLayersState.targetLayers = v;
             splitLayersWriteTarget(v);
+            splitLayersSyncCountValue();
         });
     }
     sel.value = String(splitLayersState.targetLayers || SPLIT_LAYERS_MIN_LAYERS);
+    splitLayersSyncCountValue();
 }
 
 // 「拆分图层」的模型选择：**照 AI Agent 面板那套两级联动** —— 通道下拉 + 该通道的模型下拉，
@@ -13616,11 +13722,8 @@ function splitLayersShowPrepOverlay(){
     splitLayersBindModelSelects();
     splitLayersRenderModelSelects();
     const overlay = splitLayersEl('splitLayersOverlay');
-    if(overlay){
-        overlay.classList.add('show');
-        overlay.classList.add('prep');
-        overlay.classList.remove('fail');
-    }
+    // 单面板：预检不再是覆盖层，层数和开始按钮常驻在标题栏
+    if(overlay){ overlay.classList.remove('show'); overlay.classList.remove('fail'); }
     refreshIcons();
 }
 
@@ -13668,14 +13771,12 @@ function splitLayersStartSplit(){
         const el = splitLayersEl(id);
         if(el?.value) splitLayersState[field] = el.value;
     }
-    // 重拆：清掉上一轮的结果与 Photopea 文档
+    // 重拆：清掉上一轮的结果
     splitLayersState.layers = [];
     splitLayersState.selectedId = '';
     splitLayersState.selectedCanvasIds = [];
     splitLayersState.ready = false;
-    const host = splitLayersEl('splitLayersPea');
-    if(host) host.innerHTML = '';
-    splitLayersState.pea = null;
+    splitLayersResetHistory();
     splitLayersRenderList();
     splitLayersSetBusy(true);
     splitLayersSetProgress(true, tr('smart.splitLayersAnalyzing'), 0.05);
@@ -13695,10 +13796,8 @@ function splitLayersHexToRgb(hex){
 }
 
 /* ---------- 自研画板：按 z 叠加 + 选中定位 + 位移/缩放/旋转/不透明度 ----------
-   Photopea 那套（iframe 嵌 photopea.com）自带菜单栏、工具栏和右侧广告，界面上
-   永远有我们控制不了的杂物；文字层在它里面只是一条图层名，选中也看不出在画面哪。
-   所以默认视图换成这个自己画的画板：干净、可控、选中即高亮定位、能直接拖拽缩放。
-   Photopea 降级成「精细编辑」按需打开（见 splitLayersTogglePea）。 */
+   干净、可控、选中即高亮定位、能直接拖拽缩放；悬停命中用 alpha 判断，
+   所以「点在透明区域」不会误选到上层整幅画布。 */
 
 const SPLIT_LAYERS_FONT = 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
 // 角控制点 = 等比缩放；四边中点 = **单轴拉伸（变形）**。
@@ -13887,6 +13986,8 @@ function splitLayersRenderBoard(){
     splitLayersFitBoard();
     const layers = splitLayersState.layers.slice()
         .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0));
+    const emptyHint = splitLayersEl('splitLayersEmptyHint');
+    if(emptyHint) emptyHint.hidden = layers.length > 0;
     board.innerHTML = layers.map(layer => {
         splitLayersEnsureEditable(layer);
         const sel = layer.id === splitLayersState.selectedId;
@@ -14040,6 +14141,7 @@ function splitLayersSetOpacity(percent){
 function splitLayersRotateSel(deg){
     const layer = splitLayersSelected();
     if(!layer) return;
+    splitLayersPushHistory();
     layer.edit.rotate = Math.round((layer.edit.rotate + (Number(deg) || 0)) * 10) / 10;
     splitLayersRenderBoard();
 }
@@ -14047,6 +14149,7 @@ function splitLayersRotateSel(deg){
 function splitLayersResetSel(){
     const layer = splitLayersSelected();
     if(!layer) return;
+    splitLayersPushHistory();
     layer.edit = {...layer.editInit};
     splitLayersRenderBoard();
 }
@@ -14179,11 +14282,13 @@ function splitLayersDrawText(ctx, layer){
 
 // 合成到离屏 canvas。CSS 的 transform-origin 默认是元素中心，这里按同一套顺序还原，
 // 保证「画板上看到的」和「导出/铺画布的」逐像素对得上。
-async function splitLayersCompositeTo(ctx, cw, ch, onlyLayer){
+async function splitLayersCompositeTo(ctx, cw, ch, onlyLayer, onlySet){
     const layers = splitLayersState.layers.slice()
         .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0));
     for(const layer of layers){
         if(onlyLayer && layer.id !== onlyLayer) continue;
+        // 合并下载：勾了哪几层就只合成哪几层
+        if(onlySet && !onlySet.has(layer.id)) continue;
         splitLayersEnsureEditable(layer);
         if(layer.hidden && !onlyLayer) continue;
         const e = layer.edit;
@@ -14232,6 +14337,26 @@ async function splitLayersComposite(){
     return cv;
 }
 
+// 合并下载：勾选层按 z 序合成一张透明 PNG（不勾 = 全部可见层），给「拿去做后期」的场景
+async function splitLayersDownloadMerged(){
+    if(!splitLayersState.ready || !splitLayersState.layers.length) return;
+    const picked = new Set(splitLayersState.selectedCanvasIds.filter(id => !splitLayersState.layers.find(l => l.id === id)?.hidden));
+    try{
+        splitLayersSetBusy(true);
+        splitLayersSetStatus(tr('smart.splitLayersExporting'), '');
+        const {cv, ctx, cw, ch} = splitLayersNewCanvas();
+        await splitLayersCompositeTo(ctx, cw, ch, '', picked.size ? picked : null);
+        const blob = await splitLayersCanvasToBlob(cv);
+        if(!blob) throw new Error(tr('smart.splitLayersExportEmpty'));
+        splitLayersDownloadBlob(blob, `split-layers-merged-${Date.now()}.png`);
+        splitLayersSetStatus(tr('smart.splitLayersExported'), '');
+    }catch(err){
+        splitLayersSetStatus(tr('smart.splitLayersExportFail') + (err?.message || err), 'error');
+    }finally{
+        splitLayersSetBusy(false);
+    }
+}
+
 function splitLayersCanvasToBlob(cv){
     return new Promise(resolve => cv.toBlob(resolve, 'image/png'));
 }
@@ -14267,38 +14392,6 @@ function splitLayersIsIdentity(layer){
         && (e.opacity ?? 1) === 1;
 }
 
-// 「精细编辑」：切到 Photopea（按需创建 iframe，不用时完全不占资源）
-async function splitLayersTogglePea(){
-    const stage = splitLayersEl('splitLayersStage');
-    const btnLabel = splitLayersEl('splitLayersPeaBtnLabel');
-    if(!stage) return;
-    if(splitLayersState.peaMode){
-        splitLayersState.peaMode = false;
-        stage.classList.remove('pea');
-        if(btnLabel) btnLabel.textContent = tr('smart.splitLayersFineEdit');
-        return;
-    }
-    if(!splitLayersState.layers.length){
-        toast(tr('smart.splitLayersEmpty'));
-        return;
-    }
-    splitLayersState.peaMode = true;
-    stage.classList.add('pea');
-    if(btnLabel) btnLabel.textContent = tr('smart.splitLayersBackToBoard');
-    try{
-        splitLayersSetProgress(true, tr('smart.splitLayersLoadingEditor'), 0.5);
-        await splitLayersBuildDocument();
-        splitLayersSetProgress(false);
-    }catch(err){
-        splitLayersState.peaMode = false;
-        stage.classList.remove('pea');
-        if(btnLabel) btnLabel.textContent = tr('smart.splitLayersFineEdit');
-        splitLayersSetProgress(false);
-        toast(err?.message || String(err));
-    }
-}
-
-
 function splitLayersSetStatus(text, hint){
     const el = splitLayersEl('splitLayersStatus');
     if(el) el.textContent = text || '';
@@ -14311,7 +14404,6 @@ function splitLayersSetProgress(show, text, ratio){
     if(!overlay) return;
     overlay.classList.toggle('show', !!show);
     if(show){
-        overlay.classList.remove('prep');   // 真进度开始时收起预检面板
         overlay.classList.remove('fail');   // 重试时收起失败卡片
     }
     if(text){
@@ -14326,16 +14418,20 @@ function splitLayersSetBusy(busy){
     splitLayersState.busy = !!busy;
     const has = splitLayersState.layers.length > 0 && splitLayersState.ready;
     const exportBtn = splitLayersEl('splitLayersExportBtn');
-    const psdBtn = splitLayersEl('splitLayersPsdBtn');
-    const rerunBtn = splitLayersEl('splitLayersRerunBtn');
+    const startBtn = splitLayersEl('splitLayersStartBtn');
+    const startLabel = splitLayersEl('splitLayersStartLabel');
     if(exportBtn) exportBtn.disabled = !has || !!busy;
-    if(psdBtn) psdBtn.disabled = !has || !!busy;
+    if(startBtn) startBtn.disabled = !!busy;
+    if(startLabel){
+        startLabel.textContent = busy ? tr('smart.splitLayersAnalyzing') : tr('smart.splitLayersStart');
+    }
+    const mergeBtn = splitLayersEl('splitLayersMergeBtn');
+    if(mergeBtn) mergeBtn.disabled = !has || !!busy;
     splitLayersSyncCanvasAction();
-    // 跑到一半不让改层数 / 换模型 / 重拆，否则会留下一个没人收的后端任务（白花钱）
-    if(rerunBtn) rerunBtn.disabled = !!busy;
+    // 跑到一半不让改层数 / 换模型，否则会留下一个没人收的后端任务（白花钱）
     for(const id of ['splitLayersLayerSelect', 'splitLayersChatProvider', 'splitLayersChatModel',
                      'splitLayersImageProvider', 'splitLayersImageModel',
-                     'splitLayersOpacity', 'splitLayersPeaBtn', 'splitLayersTextMode',
+                     'splitLayersOpacity', 'splitLayersTextMode',
                      'splitLayersTextInput', 'splitLayersTextSize', 'splitLayersTextColor',
                      'splitLayersTextBold', 'splitLayersTextAlign']){
         const el = splitLayersEl(id);
@@ -14356,13 +14452,16 @@ function splitLayersSetBusy(busy){
 function splitLayersSyncCanvasAction(){
     const has = splitLayersState.layers.length > 0 && splitLayersState.ready;
     const count = splitLayersState.selectedCanvasIds.length;
-    for(const id of ['splitLayersToCanvasBtn', 'splitLayersToCanvasSideBtn',
-                     'splitLayersOnlinePsBtn']){
+    for(const id of ['splitLayersToCanvasBtn', 'splitLayersToCanvasSideBtn']){
         const btn = splitLayersEl(id);
         if(btn) btn.disabled = !has || Boolean(splitLayersState.busy);
     }
     const badge = splitLayersEl('splitLayersToCanvasCount');
     if(badge) badge.textContent = count ? `· ${count}` : '';
+    const mergeBtn = splitLayersEl('splitLayersMergeBtn');
+    if(mergeBtn) mergeBtn.disabled = !has || Boolean(splitLayersState.busy);
+    const mergeCount = splitLayersEl('splitLayersMergeCount');
+    if(mergeCount) mergeCount.textContent = count ? `· ${count}` : '';
 }
 
 function splitLayersPickProviders(){
@@ -14586,6 +14685,7 @@ async function splitLayersApplyCandidate(){
     if(!candidate) return;
     const layer = splitLayersState.layers.find(l => l.id === candidate.layerId);
     if(!layer) return splitLayersDiscardCandidate();
+    splitLayersPushHistory();
     layer.url = candidate.url;
     layer.name = layer.name || layer.id;
     layer._alpha = null;
@@ -14779,7 +14879,7 @@ function splitLayersBindOnce(){
     // 手势状态放在闭包里：BindOnce 只会跑一次，不需要挂到 state 上
     let drag = null;
     const onDown = (event) => {
-        if(!splitLayersState.ready || splitLayersState.peaMode || event.button !== 0) return;
+        if(!splitLayersState.ready || event.button !== 0) return;
         let node = event.target.closest?.('.sl-layer[data-split-node]');
         // 图层是「整幅画布透明 PNG」且画板整体接管指针（CSS: .sl-layer{pointer-events:none}），
         // 所以点空白处时 target 不是层，要用 alpha 命中测试反查光标下面是哪一层。
@@ -14803,6 +14903,8 @@ function splitLayersBindOnce(){
         const layer = splitLayersState.layers.find(l => l.id === id);
         if(!layer) return;
         splitLayersEnsureEditable(layer);
+        // 拖拽/缩放/旋转开始前留一份快照，松手后 ↺ 就能回到动手之前
+        splitLayersPushHistory();
         const handle = event.target.closest('[data-split-handle]');
         const center = {x:layer.box.x + layer.box.w / 2, y:layer.box.y + layer.box.h / 2};
         const point = splitLayersBoardPoint(event);
@@ -14866,7 +14968,7 @@ function splitLayersBindOnce(){
     const boardEl = splitLayersEl('splitLayersBoard');
     if(boardEl){
         boardEl.addEventListener('pointermove', (event) => {
-            if(drag || !splitLayersState.ready || splitLayersState.peaMode) return;
+            if(drag || !splitLayersState.ready) return;
             const direct = event.target.closest?.('.sl-layer[data-split-node]');
             const hit = direct ? null : splitLayersHitTest(event.clientX, event.clientY);
             const layer = direct
@@ -14898,26 +15000,69 @@ function splitLayersBindOnce(){
     const candDiscard = splitLayersEl('splitLayersCandidateDiscard');
     if(candDiscard) candDiscard.addEventListener('click', () => splitLayersDiscardCandidate());
 
+    // 单面板标题栏的三件套：层数步进 / 开始拆分 / 撤销重做
+    const stepDown = splitLayersEl('splitLayersStepDown');
+    if(stepDown) stepDown.addEventListener('click', () => splitLayersStepCount(-1));
+    const stepUp = splitLayersEl('splitLayersStepUp');
+    if(stepUp) stepUp.addEventListener('click', () => splitLayersStepCount(1));
+    const undoBtn = splitLayersEl('splitLayersUndoBtn');
+    if(undoBtn) undoBtn.addEventListener('click', () => splitLayersUndo());
+    const redoBtn = splitLayersEl('splitLayersRedoBtn');
+    if(redoBtn) redoBtn.addEventListener('click', () => splitLayersRedo());
+    const mergeBtn = splitLayersEl('splitLayersMergeBtn');
+    if(mergeBtn) mergeBtn.addEventListener('click', () => splitLayersDownloadMerged());
+    // Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做：窗口里任何地方都生效（输入框里除外）
+    if(!document.__slHistoryKeys){
+        document.__slHistoryKeys = true;
+        document.addEventListener('keydown', (event) => {
+            if(!splitLayersState.open || !splitLayersHistory) return;
+            const tag = (event.target && event.target.tagName) || '';
+            if(/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+            const mod = event.ctrlKey || event.metaKey;
+            if(!mod) return;
+            const key = String(event.key || '').toLowerCase();
+            if(key === 'z' && !event.shiftKey){ event.preventDefault(); splitLayersUndo(); }
+            else if((key === 'z' && event.shiftKey) || key === 'y'){ event.preventDefault(); splitLayersRedo(); }
+        });
+    }
+
     const opacity = splitLayersEl('splitLayersOpacity');
-    if(opacity) opacity.addEventListener('input', () => splitLayersSetOpacity(opacity.value));
+    if(opacity){
+        // 快照要落在「按下之前」：input 事件已经在改值了，pointerdown 才是改动起点
+        opacity.addEventListener('pointerdown', () => splitLayersPushHistory());
+        opacity.addEventListener('input', () => splitLayersSetOpacity(opacity.value));
+    }
 
     // 文字层编辑栏（只在选中文字层时可见，见 splitLayersRenderTextTools）
     const ti = splitLayersEl('splitLayersTextInput');
-    if(ti) ti.addEventListener('input', () => splitLayersEditText({text:ti.value}));
+    if(ti){
+        ti.addEventListener('focus', () => splitLayersPushHistory());
+        ti.addEventListener('input', () => splitLayersEditText({text:ti.value}));
+    }
     const ts = splitLayersEl('splitLayersTextSize');
-    if(ts) ts.addEventListener('input', () => splitLayersEditText(
-        {font_size:Math.max(6, Math.min(400, Math.round(Number(ts.value) || 24)))}));
+    if(ts){
+        ts.addEventListener('focus', () => splitLayersPushHistory());
+        ts.addEventListener('input', () => splitLayersEditText(
+            {font_size:Math.max(6, Math.min(400, Math.round(Number(ts.value) || 24)))}));
+    }
     const tc = splitLayersEl('splitLayersTextColor');
-    if(tc) tc.addEventListener('input', () => splitLayersEditText({color:tc.value}));
+    if(tc){
+        tc.addEventListener('focus', () => splitLayersPushHistory());
+        tc.addEventListener('input', () => splitLayersEditText({color:tc.value}));
+    }
     const tb = splitLayersEl('splitLayersTextBold');
     if(tb) tb.addEventListener('click', () => {
         const l = splitLayersSelected();
-        if(l) splitLayersEditText({font_weight:l.font_weight === 'bold' ? '400' : 'bold'});
+        if(l){
+            splitLayersPushHistory();
+            splitLayersEditText({font_weight:l.font_weight === 'bold' ? '400' : 'bold'});
+        }
     });
     const ta = splitLayersEl('splitLayersTextAlign');
     if(ta) ta.addEventListener('click', () => {
         const l = splitLayersSelected();
         if(!l) return;
+        splitLayersPushHistory();
         const order = ['left', 'center', 'right'];
         splitLayersEditText({align:order[(order.indexOf(splitLayersTextAlignOf(l)) + 1) % 3]});
     });
@@ -14928,11 +15073,11 @@ function splitLayersBindOnce(){
     // 容器尺寸变了要重算 fit，否则窗口一缩画板就溢出
     let resizeTimer = null;
     window.addEventListener('resize', () => {
-        if(!splitLayersState.open || splitLayersState.peaMode) return;
+        if(!splitLayersState.open) return;
         if(resizeTimer) clearTimeout(resizeTimer);
         resizeTimer = setTimeout(() => {
             resizeTimer = null;
-            if(splitLayersState.open && !splitLayersState.peaMode) splitLayersRenderBoard();
+            if(splitLayersState.open) splitLayersRenderBoard();
         }, 120);
     });
 }
@@ -14947,10 +15092,6 @@ function openSplitLayersEditor(nodeId, index){
     }
     const modal = splitLayersEl('splitLayersModal');
     if(!modal) return;
-    if(typeof Photopea === 'undefined'){
-        toast(tr('smart.splitLayersNoPhotopea'));
-        return;
-    }
     splitLayersState.open = true;
     splitLayersState.nodeId = nodeId;
     splitLayersState.imageIndex = index;
@@ -14961,28 +15102,26 @@ function openSplitLayersEditor(nodeId, index){
     splitLayersState.ready = false;
     splitLayersState.taskId = '';
     splitLayersState.canvas = {width:0, height:0};
-    splitLayersState.peaMode = false;
+    splitLayersResetHistory();
     splitLayersState.view = {fit:1};
     splitLayersState.imageCache = {};
     if(splitLayersState.pollTimer){ clearTimeout(splitLayersState.pollTimer); splitLayersState.pollTimer = null; }
     splitLayersBindOnce();
     modal.classList.add('open');
-    const stage = splitLayersEl('splitLayersStage');
-    if(stage) stage.classList.remove('pea');
     const sub = splitLayersEl('splitLayersSubtitle');
     if(sub) sub.textContent = item.name || node.title || '';
     splitLayersRenderList();
     splitLayersRenderBoard();
     refreshIcons();
-    // 🚨 有留存记录就直接回到上次结果，**不再弹预检面板** ——
+    // 🚨 有留存记录就直接回到上次结果，不再重拆 ——
     //    老板 2026-10-10：手误关掉弹窗后重开只能从头重拆一次。
-    //    想重拆点标题栏的「重新拆分」（走 splitLayersOpenPrep，那条路径没动）。
+    //    想重拆点标题栏的「开始拆分」（层数在旁边的步进器里改）。
     const record = splitLayersReadRecord(nodeId, index, item.url);
     if(record){
         splitLayersRestoreRecord(record);
         return;
     }
-    // 先让用户定层数再开跑：auto 模式一次要打几十次上游模型，用错层数等于白花钱
+    // 单面板：层数 + 开始按钮常驻标题栏，这里只把状态复位到「就绪」
     splitLayersOpenPrep();
 }
 
@@ -14997,21 +15136,14 @@ function closeSplitLayersEditor(){
         clearTimeout(splitLayersState.pollTimer);
         splitLayersState.pollTimer = null;
     }
-    // 释放 Photopea iframe：它是外部站点，长期驻留会白占一个文档与若干 Worker
-    const host = splitLayersEl('splitLayersPea');
-    if(host) host.innerHTML = '';
     const overlay = splitLayersEl('splitLayersOverlay');
     if(overlay){
         overlay.classList.remove('show');
-        overlay.classList.remove('prep');
         overlay.classList.remove('fail');
     }
-    const stage = splitLayersEl('splitLayersStage');
-    if(stage) stage.classList.remove('pea');
     const board = splitLayersEl('splitLayersBoard');
     if(board) board.innerHTML = '';
-    splitLayersState.pea = null;
-    splitLayersState.peaMode = false;
+    splitLayersResetHistory();
     splitLayersState.ready = false;
     splitLayersState.taskId = '';
     splitLayersState.layers = [];
@@ -15046,7 +15178,6 @@ function splitLayersFail(message, detail){
             triedEl.style.display = tried.length ? '' : 'none';
         }
         overlay.classList.add('show');
-        overlay.classList.remove('prep');
         overlay.classList.add('fail');
         refreshIcons();
         toast(message || tr('smart.splitLayersFailed'));
@@ -15311,158 +15442,6 @@ function splitLayersFidelityText(rec, redraw){
     return `${tr('smart.splitLayersFidelity')} ${mean.toFixed(2)}/255 · max ${max} · ${tail}`;
 }
 
-// Photopea 的 iframe 地址按官方 API 的 `#<config>` 形式给出（photopea.min.js 内部就是
-// `https://www.photopea.com/#${encodeURI(config)}`）：
-//   不传 config → `https://www.photopea.com/#`
-//   传了 config → `https://www.photopea.com/#%7B...%7D`
-// 🚨 2026-10-10 老板要求「所有 photopea.com 都换成带 STRING 的形式」，实测后确认这个方向是对的，
-//    理由比「去广告」硬得多 —— **裸 `https://www.photopea.com/` 根本不是编辑器**：
-//      裸 `/`        → 16.7KB 的营销落地页（0 个 iframe，无工具栏），用户看不到任何图层
-//      `/#`          → 240KB，编辑器正常启动
-//      `/#<config>`  → 245KB，编辑器正常启动
-//    所以本文件里**任何** createEmbed 调用都必须带 config，连兜底也不许退到「不带」。
-//    实测脚本：output/spike/probe_photopea_boot.py。
-// 这里把界面语言设成中文、关掉「空文档时的介绍面板」，把无关区域压到最小。
-// 🚨 广告是 Photopea 自己投放的，**嵌入方关不掉**：官方 config 文档里 `environment` 的全部
-//    可选项（theme/lang/vmode/intro/eparams/customIO/localsave/autosave/showtools/menus/
-//    panels/phrases/topt/tmnu/icons/plugins）里没有任何广告开关；官方 FAQ 也明说去广告要靠
-//    Distributor（白标）或 Premium 账号。所以本项目默认仍用自研画板，Photopea 只在
-//    「精细编辑」和导出时按需打开。
-// 这一份 environment 是**唯一来源**：后台内嵌编辑器（createEmbed）和新标签页的
-// `#STRING` 都从它构造，保证两边配置一模一样。
-const SPLIT_LAYERS_PEA_ENV = {lang:'zh', intro:false, vmode:0};
-const SPLIT_LAYERS_PEA_CONFIG = JSON.stringify({environment: SPLIT_LAYERS_PEA_ENV});
-// ⚠️ 兜底用的**精简**配置：万一上面那串被 Photopea 判非法，退到这份只留最不可能出问题的键，
-//    别让一个配置问题把编辑器整个拖死。
-// 🚨 兜底**不是**「不传 config」—— 那会退到落地页（见上面的实测），等于编辑器直接没了。
-const SPLIT_LAYERS_PEA_FALLBACK_CONFIG = JSON.stringify({
-    environment: {intro:false}
-});
-
-async function splitLayersEmbedPea(host){
-    const guard = () => new Promise((_, reject) => setTimeout(
-        () => reject(new Error(tr('smart.splitLayersEditorTimeout'))), 60000));
-    try{
-        return await Promise.race([Photopea.createEmbed(host, SPLIT_LAYERS_PEA_CONFIG), guard()]);
-    }catch(err){
-        console.warn('[split-layers] Photopea 带配置加载失败，退回精简配置重试', err);
-        host.innerHTML = '';
-        return await Promise.race([Photopea.createEmbed(host, SPLIT_LAYERS_PEA_FALLBACK_CONFIG), guard()]);
-    }
-}
-
-async function splitLayersEnsurePea(){
-    if(splitLayersState.pea) return splitLayersState.pea;
-    const host = splitLayersEl('splitLayersPea');
-    if(!host) throw new Error(tr('smart.splitLayersNoStage'));
-    if(typeof Photopea === 'undefined') throw new Error(tr('smart.splitLayersNoPhotopea'));
-    host.innerHTML = '';
-    const pea = await splitLayersEmbedPea(host);
-    splitLayersState.pea = pea;
-    return pea;
-}
-
-async function splitLayersUrlToDataUri(url){
-    const res = await fetch(url);
-    if(!res.ok) throw new Error(`HTTP ${res.status}`);
-    const blob = await res.blob();
-    return await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(reader.error || new Error('read failed'));
-        reader.readAsDataURL(blob);
-    });
-}
-
-// 精细编辑用的图层图：画板上动过就先把变换烘进去，让 Photopea 里看到的
-// 和画板上一模一样；没动过就直接用原图，省一次重编码。
-// 🚨🚨 2026-10-12 老板截图报「PS 中文字层的颜色/位置/字体粗细没还原」——根因就在这里：
-//    **编辑态文字层绝不能走 identity 直通**。它的 `layer.url` 是后端从原图裁出来的
-//    **旧像素**（只为「还原像素」按钮准备），而画板上渲染的 <span> 是拿后端估出的
-//    字体/斜体/字距/颜色**重画**的 —— 两者根本不是同一张图。原来
-//    `splitLayersIsIdentity(layer) && layer.url` 一判真就直接吐旧像素 URL，
-//    于是 Photopea 里永远是原图那版字（粗细/颜色/位置全错），老板看到的就是这个。
-//
-//    允许直通的只有两类「渲染源就是这张 url」的层：
-//      ① 普通图片层（element 等）；
-//      ② **像素态**文字层 —— 它渲染的就是 `layer.url` 那张原图（见 splitLayersImageHtml）。
-//    编辑态文字层（默认态）一律走下面的合成分支。
-async function splitLayersLayerDataUri(layer){
-    const rendersOwnUrl = layer.kind !== 'text' || splitLayersIsPixelText(layer);
-    if(rendersOwnUrl && splitLayersIsIdentity(layer) && layer.url){
-        return await splitLayersUrlToDataUri(layer.url);
-    }
-    const {cv, ctx, cw, ch} = splitLayersNewCanvas();
-    await splitLayersCompositeTo(ctx, cw, ch, layer.id);
-    return cv.toDataURL('image/png');
-}
-
-async function splitLayersInjectImage(pea, layer){
-    const dataUri = await splitLayersLayerDataUri(layer);
-    let count = 'done';
-    while(count === 'done'){
-        count = (await pea.runScript('app.echoToOE(app.activeDocument.layers.length)'))[0];
-    }
-    count = parseInt(count, 10);
-    await pea.runScript(`app.open(${JSON.stringify(dataUri)}, null, true);`);
-    for(let i = 0; i < 300; i += 1){
-        const n = parseInt((await pea.runScript('app.echoToOE(app.activeDocument.layers.length)'))[0], 10);
-        if(n === count + 1) break;
-        await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    // 统一改名，后面才能按名字稳定地显隐 / 选中
-    await pea.runScript(
-        `(function(){ try { app.activeDocument.layers[0].name = ${JSON.stringify(splitLayersLayerName(layer))}; } catch (e) {} })();`
-    );
-}
-
-/* 🚨🚨 2026-10-12：这里曾经有一整套「在 Photopea 里建真 TEXT 文字层」的代码
-   （CSS 字体栈→PS 字体名映射表 splitLayersPsFont / splitLayersPeaRun / splitLayersInjectText），
-   已**整段删除**，文字层统一走 splitLayersInjectImage（像素注入）。原因（老板三次报「位置不对」）：
-     ① 只要读文字层的 layer.bounds，Photopea 主线程就卡死，连 ping 都不回
-        —— 线上表现为「正在重建图层 3/19」永远停住；
-     ② textItem.position 只是「第一行基线起点」，与画板「墨迹盒左上角贴盒」差一截；
-     ③ 编辑态的 rotate/scale/sx/sy 压根没搬进 Photopea。
-   取证：output/spike/probe_pea_attr_bisect.py（逐属性 ping，全通）、
-        output/spike/probe_pea_text_pos3.py（建完文字层后第一个 bounds 读取就 __TIMEOUT__）。
-   像素注入复用 splitLayersLayerDataUri() → splitLayersCompositeTo()，与画板同一套口径，
-   位置/缩放/旋转/不透明度全对；代价是 Photopea 里不能改字（改字请回画板）。
-   ⚠️ 别手贱把 TEXT 层加回来 —— 除非先解决 bounds 卡死，否则又是同样的战报。 */
-
-async function splitLayersBuildDocument(){
-    const width = Number(splitLayersState.canvas.width) || 0;
-    const height = Number(splitLayersState.canvas.height) || 0;
-    if(!(width > 0 && height > 0)) throw new Error(tr('smart.splitLayersBadCanvas'));
-    const pea = await splitLayersEnsurePea();
-    await pea.runScript(
-        `app.documents.add(${width}, ${height}, 72, ${JSON.stringify('Split Layers')}, NewDocumentMode.RGB, DocumentFill.TRANSPARENT);`
-    );
-    // doc.layers[0] 是最上层，后加的在上 —— 按 z 从小到大注入，堆放顺序天然与原图一致
-    const ordered = splitLayersState.layers.slice()
-        .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0));
-    let done = 0;
-    for(const layer of ordered){
-        done += 1;
-        splitLayersSetProgress(true,
-            `${tr('smart.splitLayersInjecting')} ${done}/${ordered.length} · ${layer.name || ''}`, 0.97);
-        // 🚨 文字层（像素态 / 编辑态）**一律走图片注入**，不许在 Photopea 里建成 TEXT 层。
-        //    2026-10-12 实测（output/spike/probe_pea_attr_bisect.py、probe_pea_text_pos3.py）：
-        //    ① 一读文字层的 `layer.bounds`，Photopea 主线程就卡死（连 ping 都不回）——
-        //       线上就是「正在重建图层 3/19」永远停住；
-        //    ② `textItem.position` 只是「第一行基线起点」，和画板「墨迹盒左上角贴盒」的口径
-        //       差一截；编辑态的 rotate/scale/sx/sy 当时也完全没搬进去。按 TEXT 层思路改过
-        //       三次仍不达标，2026-10-12 彻底放弃：真 TEXT 层的代码已删除（见下方注释）。
-        //    图片注入复用 splitLayersLayerDataUri()：它按 splitLayersCompositeTo() 的同一套
-        //    口径（墨迹盒拟合 + 编辑态变换）把该层合成成一张**整幅画布**的透明 PNG，
-        //    画板上什么样，Photopea 里就什么样 —— 位置、缩放、旋转、透明度全对。
-        if(layer.kind === 'text' && layer.text){
-            await splitLayersInjectImage(pea, layer);
-        }else if(layer.url){
-            await splitLayersInjectImage(pea, layer);
-        }
-    }
-}
-
 // 文字层的「参数摘要」：把该层的关键排版参数摊开，不用选中就能核对。
 // 🚨 2026-10-12 老板反馈「拆分图层里的参数：颜色、位置、字体粗细…」——他要的是
 //    在图层列表就能看到这些值，而不是每选一层去右侧工具栏逐项确认。
@@ -15593,16 +15572,9 @@ async function splitLayersToggleVisible(layerId){
     const layer = splitLayersState.layers.find(l => l.id === layerId);
     if(!layer) return;
     layer.hidden = !layer.hidden;
+    splitLayersPushHistory();
     splitLayersRenderList();
     splitLayersRenderBoard();
-    if(!splitLayersState.peaMode || !splitLayersState.pea) return;
-    try{
-        await splitLayersState.pea.runScript(
-            `(function(){ try { var __l = app.activeDocument.layers.getByName(${JSON.stringify(splitLayersLayerName(layer))}); if(__l) __l.visible = ${layer.hidden ? 'false' : 'true'}; } catch (e) {} })();`
-        );
-    }catch(err){
-        console.warn('[split-layers] toggle visible failed', err);
-    }
 }
 
 function splitLayersToggleCanvasSelection(layerId, checked){
@@ -15624,6 +15596,7 @@ function splitLayersToggleCanvasSelection(layerId, checked){
    改成显示下标后又把 z 编号方向写反过。现由 output/spike/verify_split_layers_dom.py
    用真实指针事件 + 真实布局锁住方向与落点。 */
 function splitLayersMoveLayerToIndex(draggedId, displayIndex){
+    splitLayersPushHistory();
     const shown = splitLayersState.layers.slice()
         .sort((a, b) => (Number(b.z) || 0) - (Number(a.z) || 0));
     const from = shown.findIndex(layer => layer.id === draggedId);
@@ -15656,13 +15629,6 @@ function splitLayersSelectLayer(layerId){
         void node.offsetWidth;
         node.classList.add('flash');
     }
-    if(splitLayersState.peaMode && splitLayersState.pea){
-        const layer = splitLayersState.layers.find(l => l.id === splitLayersState.selectedId);
-        if(!layer) return;
-        splitLayersState.pea.runScript(
-            `(function(){ try { var __l = app.activeDocument.layers.getByName(${JSON.stringify(splitLayersLayerName(layer))}); if(__l) app.activeDocument.activeLayer = __l; } catch (e) {} })();`
-        ).catch(() => {});
-    }
 }
 
 async function splitLayersExport(){
@@ -15693,140 +15659,6 @@ function splitLayersDownloadBlob(blob, filename){
     link.download = filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 4000);
-}
-
-// 「导出分层 PSD」——按内置的合成规则（后端 SPLIT_LAYERS_COMPOSE_RULES）走 Photopea：
-//   把每张 PNG 作为独立图层合成到画布，再用 Photopea 扩展 saveToOE("psd:true") 把二进制取回宿主。
-// 🚨 必须先 splitLayersBuildDocument()：它内部就是「建文档 + 按 z 升序逐层注入」，
-//    少了这一步导出的会是 Photopea 里残留的上一份文档。
-// 🚨 saveToOE 的返回值在 out[0]（ArrayBuffer），不是 Blob —— 要自己包一层。
-async function splitLayersExportPsd(){
-    if(!splitLayersState.ready || !splitLayersState.layers.length) return;
-    try{
-        splitLayersSetBusy(true);
-        // 🚨 2026-10-10 老板：「导出分层 PSD 时不显示 Photopea 的页面给用户」——
-        //    这里**不切视图**（不设 peaMode、不加 .pea）：`.sl-pea` 在 CSS 里默认
-        //    `display:none`，Photopea 只在后台建文档 + 注入，用户全程只看到「正在导出」，
-        //    导出完直接下载。要接手改仍可走「精细编辑」（入口在 CSS 里隐藏了，函数保留）。
-        splitLayersSetProgress(true, tr('smart.splitLayersPsdWorking'), 0.9);
-        await splitLayersBuildDocument();
-        const pea = splitLayersState.pea;
-        if(!pea) throw new Error(tr('smart.splitLayersNoPhotopea'));
-        const out = await pea.runScript('app.activeDocument.saveToOE("psd:true");');
-        const bytes = out?.[0];
-        if(!bytes) throw new Error(tr('smart.splitLayersExportEmpty'));
-        splitLayersDownloadBlob(
-            new Blob([bytes], {type:'application/octet-stream'}),
-            `split-layers-${Date.now()}.psd`);
-        splitLayersSetProgress(false);
-        splitLayersSetStatus(tr('smart.splitLayersPsdDone'), '');
-    }catch(err){
-        splitLayersSetProgress(false);
-        toast(err?.message || String(err));
-    }finally{
-        splitLayersSetBusy(false);
-    }
-}
-
-/* 「导出到在线 PS」——把本次拆分结果打成 PSD 换一个可访问地址，
-   再新开 www.photopea.com，用它的 `files` 参数一次性载入全部图层。
-
-   🚨 为什么必须先把 PSD 落到服务端、不能直接把内存里的字节交给 Photopea：
-     · `blob:` 地址绑在当前页面的源上，新开的 photopea.com 取不到；
-     · `data:` 地址受浏览器 URL 长度限制（Chrome 约 2MB），分层 PSD 轻松超；
-     · Photopea 官方 API 要求「由它自己按 URL 去 fetch」，所以只能给一个 http 地址。
-   本机 /assets 实测返回 `Access-Control-Allow-Origin: *`，正是 photopea.com/api 文档里点名的那个头。
-   ⚠️ Photopea 是 https，取 `http://127.0.0.1/...` 靠的是 Chromium 把 localhost 当可信来源；
-      如果画布是用局域网 IP 打开的，这个地址会被混合内容策略挡掉（那里会报「打不开」而不是静默失败）。
-
-   🚨 走 multipart `/api/ai/upload` 而不是 `/api/ai/upload-base64`：后者在 kind 认不出时
-      会把扩展名强制改成 `.png`（见 main.py `_local_upload_kind_ext` 的回落分支），
-      PSD 字节顶着 `.png` 的名字有被 Photopea 按 PNG 解析的风险。multipart 这条对
-      `application/octet-stream` + `.psd` 会原样保留扩展名。 */
-function splitLayersPhotopeaUrl(fileUrl){
-    // ⚠️ 这条现在**不是**「在线 PS」的主路径了，而是**兜底直链**：
-    //    主路径走 splitLayersViewerUrl()（我们自己托管的查看器，无广告）。
-    // 🚨 但别删这个函数 —— 查看器载入失败时要把用户送到这条链接上（有广告，但一定能用），
-    //    而且 photopea.com 的 URL 构造只该有这一处。
-    // 🚨 `#` 后面**不能加斜杠**（老板 2026-10-10 曾要求改成 `#/<配置>`，实测会坏，已改回）。
-    //    实测方式（output/spike/probe_photopea_fetch.py）：本地起一个带 CORS 的静态服务器，
-    //    看 Photopea 有没有真的来 fetch 这个 PSD —— 它不解析 hash 就绝不会发这个请求。
-    //      `#<配置>`  -> 收到 1 个请求，origin=https://www.photopea.com   ✅ 正常
-    //      `#/<配置>` -> 收到 0 个请求                                     🚨 一个图层都载不进来
-    //    同一台机器、同一个 PSD、只差一个斜杠，所以结论很硬：Photopea 把 `#` 之后整段当
-    //    JSON 解析，多一个 `/` 就 parse 失败，files 和 script 全部不生效（页面看着正常、
-    //    但空的）。官方文档 photopea.com/api/ 与本项目内嵌的 photopea.min.js 也都是不带斜杠的写法。
-    // ⚠️ 这个形式**一定有广告**（合法 JSON 就不会中断 Photopea 的广告初始化，见 AR.1f）。
-    return `https://www.photopea.com/#${encodeURIComponent(JSON.stringify({
-        environment: SPLIT_LAYERS_PEA_ENV,
-        files: [fileUrl]
-    }))}`;
-}
-
-/* 「在线 PS」实际打开的新标签页：我们自己的查看器页面（static/photopea-viewer.html）。
-   🚨 为什么不直接开 photopea.com：2026-10-10 老板拍板「去掉广告」。实测三条路 ——
-      · `#STRING`（JSON 非法）→ 真编辑器且 0 广告域名，但**不会载入任何文件**；
-      · `#{"files":[…]}`（合法 JSON）→ 会载入文件，但带 ~40 个广告域名；
-      · 新标签页开 `#STRING` 再 postMessage 远程灌图层 → Photopea 只认父窗口，收不到。
-      所以「地址栏=photopea.com」+「无广告」+「带图层」三者不可兼得，只能自己托管一个页面，
-      在里面 createEmbed(host,'STRING') 拿无广告实例、再用 Live Messaging API 灌 PSD。
-   `direct` 是兜底直链（photopea.com，带广告）：查看器自己载入失败时给用户点。 */
-function splitLayersViewerUrl(fileUrl){
-    const u = new URL('/static/photopea-viewer.html', location.href);
-    u.searchParams.set('file', fileUrl);
-    u.searchParams.set('direct', splitLayersPhotopeaUrl(fileUrl));
-    return u.href;
-}
-
-async function splitLayersUploadPsd(bytes){
-    const form = new FormData();
-    form.append('files', new File([bytes], `split-layers-${Date.now()}.psd`, {type:'application/octet-stream'}));
-    const res = await fetch('/api/ai/upload', {method:'POST', body:form});
-    if(!res.ok) throw new Error(`HTTP ${res.status}`);
-    const body = await res.json();
-    const rel = body?.files?.[0]?.url;
-    if(!rel) throw new Error(tr('smart.splitLayersExportEmpty'));
-    return new URL(rel, location.href).href;
-}
-
-async function splitLayersOpenOnlinePs(){
-    if(!splitLayersState.ready || !splitLayersState.layers.length) return;
-    let win = null;
-    try{
-        // 🚨 必须先同步开窗、再去生成 PSD：生成 + 上传要好几秒，
-        //    等 await 回来再 window.open 就出了用户手势窗口，会被浏览器当弹窗拦掉。
-        win = window.open('', '_blank');
-        if(!win) throw new Error(tr('smart.splitLayersOnlinePsBlocked'));
-        try{
-            win.document.write('<!doctype html><meta charset="utf-8">'
-                + '<body style="margin:0;height:100vh;display:flex;align-items:center;justify-content:center;'
-                + 'background:#1f2227;color:#cbd5e1;font:13px/1.6 system-ui,-apple-system,\'Segoe UI\',sans-serif">'
-                + escapeHtml(tr('smart.splitLayersOnlinePsPreparing')) + '</body>');
-            win.document.close();
-        }catch(e){ /* 占位页写不进去不影响后面的跳转 */ }
-
-        splitLayersSetBusy(true);
-        splitLayersSetProgress(true, tr('smart.splitLayersPsdWorking'), 0.9);
-        await splitLayersBuildDocument();
-        const pea = splitLayersState.pea;
-        if(!pea) throw new Error(tr('smart.splitLayersNoPhotopea'));
-        const out = await pea.runScript('app.activeDocument.saveToOE("psd:true");');
-        const bytes = out?.[0];
-        if(!bytes) throw new Error(tr('smart.splitLayersExportEmpty'));
-        splitLayersSetStatus(tr('smart.splitLayersOnlinePsUploading'), '');
-        const url = await splitLayersUploadPsd(bytes);
-        // 开的是我们自己的查看器（无广告）；失败时它自己会给出 photopea.com 兜底直链
-        win.location.href = splitLayersViewerUrl(url);
-        splitLayersSetProgress(false);
-        splitLayersSetStatus(tr('smart.splitLayersOnlinePsDone'), '');
-    }catch(err){
-        splitLayersSetProgress(false);
-        // 失败时别把一个空白页留在用户面前
-        try{ win?.close(); }catch(e){ /* 已经跳走了就关不掉，忽略 */ }
-        toast(err?.message || String(err));
-    }finally{
-        splitLayersSetBusy(false);
-    }
 }
 
 async function splitLayersToCanvas(){
