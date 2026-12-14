@@ -17313,6 +17313,10 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
     # 高级参数（background/moderation/complexity/output_compression）：只有 gpt-image 系认，
     # 且要跟输出格式搭得上（transparent 配 png/webp、compression 配 jpeg/webp）。
     _adv = grsai_gpt_advanced_params(model, output_format, **(advanced or {}))
+    # 🚨 下面 Grsai 分支直接 advanced.get("background")：调用方不传 advanced 时是 None，
+    #    就炸成 "'NoneType' object has no attribute 'get'"（拆分图层 nb3 实测）。
+    #    在这里归一，所有调用方一起修好，别在各自调用点补 advanced={}。
+    advanced = advanced or {}
     if output_format == "jpg":
         output_format = "jpeg"
     if output_format not in {"png", "jpeg", "webp", "gif", "svg"}:
