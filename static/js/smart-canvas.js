@@ -13382,7 +13382,8 @@ const SPLIT_LAYERS_TIMEOUT_MS = 20 * 60 * 1000;
 // 「拆分层数」：最低 2 层 = 背景 + 前景。
 // 🚨 **文字层不占层数**：画面里有几块文字就额外多几条文字层，N 只约束 背景 1 + 前景 (N-1)。
 const SPLIT_LAYERS_MIN_LAYERS = 2;
-const SPLIT_LAYERS_MAX_LAYERS = 12;
+// 拆分 2.0：老板定的 2~10 层（上游实测 10 层也要 3~4 分钟，再多纯属等不起）
+const SPLIT_LAYERS_MAX_LAYERS = 10;
 const SPLIT_LAYERS_COUNT_KEY = 'slTargetLayers';
 // 模型选择（照 AI Agent 面板的「通道 + 模型」两级联动）：分析（对话/视觉）与生图是两个不同的
 // 角色，各自记住上次选的通道与模型，存成 JSON。
@@ -13407,6 +13408,9 @@ const splitLayersState = {
     // 结果摘要（stats / reconstruction / bg_pure）：留存与恢复时要用它把状态栏文案还原成原样
     recordMeta:null,
     targetLayers:SPLIT_LAYERS_MIN_LAYERS,
+    // 拆分 2.0：engine='nb3' 走「一次请求出 N 层」；hoverId = 光标当前压着的层；
+    // candidate = 单层重生成的待确认候选（预览→替换）。
+    engine:'auto', hoverId:'', candidate:null,
     chatProvider:'', chatModel:'', imageProvider:'', imageModel:'',
     // 画板（自研轻量图层面板）：fit = 把画布缩到容器里的显示比例；peaMode = 是否切到 Photopea
     view:{fit:1}, peaMode:false, imageCache:{}
@@ -13509,8 +13513,11 @@ function splitLayersCurrentChatModel(){
     return '';
 }
 
-// 入口是否显示。配置里压根没有 GPT 对话模型 → 直接不显示（这功能确实用不了）。
+// 入口是否显示。
+// 2.0：有 nano-banana-3 通道就开门 —— 一次请求直接出全部图层，压根不需要 GPT 分析，
+//      再拿「必须有 GPT 对话模型」拦着等于把能用的功能藏起来。
 function splitLayersGptGateOpen(){
+    if(splitLayersNb3Pick()) return true;
     if(!splitLayersGptProviders().length) return false;
     return splitLayersIsGptModel(splitLayersCurrentChatModel());
 }
@@ -13561,6 +13568,15 @@ function splitLayersRenderModelSelects(){
             st.imageModel = '';
             genModelSel.innerHTML = '<option value="">-</option>';
         }
+    }
+    // 预检面板上唯一要显示的引擎信息：有 NB3 就走「一次出 N 层」，没有就明确说在走老链路
+    const engineHint = splitLayersEl('splitLayersEngineHint');
+    if(engineHint){
+        const nb3 = splitLayersNb3Pick();
+        engineHint.textContent = nb3
+            ? `${tr('smart.splitLayersEngineNb3')} · ${nb3.model}`
+            : tr('smart.splitLayersEngineFallback');
+        engineHint.classList.toggle('warn', !nb3);
     }
 }
 
@@ -13635,9 +13651,20 @@ function splitLayersStartSplit(){
         : SPLIT_LAYERS_MIN_LAYERS;
     splitLayersState.targetLayers = v;
     splitLayersWriteTarget(v);
+    // 🚨 首选「一次请求出 N 层」：通道里有 nano-banana-3 就走 nb3（单次扣费、层外透明由提示词约束），
+    //    没有才退回老的逐层提取链路。用户只选层数，不再手动挑模型。
+    const nb3 = splitLayersNb3Pick();
+    splitLayersState.engine = nb3 ? 'nb3' : 'auto';
+    if(nb3){
+        splitLayersState.imageProvider = nb3.provider_id;
+        splitLayersState.imageModel = nb3.model;
+        splitLayersState.chatProvider = '';
+        splitLayersState.chatModel = '';
+    }
     // 模型下拉的值同步进 state（用户可能刚改完就直接点开始，change 事件不保证先到）
     for(const [id, field] of [['splitLayersChatProvider','chatProvider'], ['splitLayersChatModel','chatModel'],
                               ['splitLayersImageProvider','imageProvider'], ['splitLayersImageModel','imageModel']]){
+        if(splitLayersState.engine === 'nb3') break;
         const el = splitLayersEl(id);
         if(el?.value) splitLayersState[field] = el.value;
     }
@@ -13863,24 +13890,24 @@ function splitLayersRenderBoard(){
     board.innerHTML = layers.map(layer => {
         splitLayersEnsureEditable(layer);
         const sel = layer.id === splitLayersState.selectedId;
+        const hover = layer.id === splitLayersState.hoverId && !sel;
         // 🚨 `.text` 类只给「真的在渲染 <span> 文字」的层（编辑态）。
         //    像素态文字层渲染的是整幅画布的 <img>，走的是普通图片层那条路 ——
         //    套上 .text 的 flex/overflow 反而会让 img 的 100% 高宽解析不稳。
         const textNode = layer.kind === 'text' && !splitLayersIsPixelText(layer);
         const cls = `sl-layer${textNode ? ' text' : ''}`
-            + `${layer.hidden ? ' off' : ''}${sel ? ' sel' : ''}`;
+            + `${layer.hidden ? ' off' : ''}${sel ? ' sel' : ''}${hover ? ' hover' : ''}`;
         const style = `left:${layer.box.x}px;top:${layer.box.y}px;`
             + `width:${layer.box.w}px;height:${layer.box.h}px;`
             + `transform:${splitLayersTransformCss(layer.edit)};opacity:${layer.edit.opacity}`;
         const inner = layer.kind === 'text'
             ? splitLayersTextNodeHtml(layer)
             : (layer.url ? splitLayersImageHtml(layer) : '');
-        // 选中才给控制点：不选中时画板就是一张干净的效果图
-        const handles = sel
-            ? SPLIT_LAYERS_HANDLES.map(h =>
-                `<i class="sl-handle ${h}" data-split-handle="${h}"></i>`).join('')
-              + '<i class="sl-handle rot" data-split-handle="rot"></i>'
-            : '';
+        // 每层都输出控制点，显隐交给 CSS（.sl-layer.sel/.hover 才亮）：
+        // 这样鼠标一悬停就能抓，不用先点一下选中 —— PS 里就是这么干的。
+        const handles = SPLIT_LAYERS_HANDLES.map(h =>
+            `<i class="sl-handle ${h}" data-split-handle="${h}"></i>`).join('')
+            + '<i class="sl-handle rot" data-split-handle="rot"></i>';
         return `<div class="${cls}" data-split-node="${escapeAttr(layer.id)}" style="${style}">`
             + `${inner}${handles}</div>`;
     }).join('');
@@ -13908,6 +13935,7 @@ function splitLayersRenderSelTools(){
     if(op){ op.value = String(val); op.disabled = !layer; }
     if(opv) opv.textContent = `${val}%`;
     splitLayersRenderTextTools();
+    splitLayersSyncPromptBar();
 }
 
 /* ---------- 文字层可编辑：改文案 / 字号 / 颜色 / 加粗 / 对齐 ----------
@@ -14348,6 +14376,260 @@ function splitLayersPickProviders(){
     };
 }
 
+/* ---------- 拆分 2.0：一次请求出 N 层 + PS 式悬停变换 + 单层重生成 ----------
+   🚨 2026-12-14 老板给的上游实测：nano-banana-3 一次请求就能按提示词返回 N 张透明 PNG
+   （3~10 层各返同样张数，单次固定扣费），所以不再「每层各发一次生图」——
+   老链路在 8 层时要打十几次上游、花十倍的钱。 */
+
+// 能跑 nano-banana-3 的生图通道（Grsai 优先）：层拆分全靠它的多图返回。
+function splitLayersNb3Pick(){
+    const provs = (typeof agentGenProviders === 'function' ? agentGenProviders() : []) || [];
+    const ranked = provs.slice().sort((a, b) =>
+        (providerIsGrsaiChannel(b.id) ? 1 : 0) - (providerIsGrsaiChannel(a.id) ? 1 : 0));
+    for(const p of ranked){
+        const model = (providerImageModels(p.id) || []).find(m => isNanoBanana3Model(m));
+        if(model) return {provider_id: p.id, model};
+    }
+    return null;
+}
+
+// 量一层的「内容盒 + alpha 掩膜」：模型返回的是整幅画布透明 PNG，用不透明包围盒当
+// 变换框，控制点才会贴着真实内容；掩膜用来做「光标下方是哪一层」的命中测试。
+function splitLayersMeasureLayer(layer){
+    if(!layer?.url) return Promise.resolve(null);
+    if(layer._alpha) return Promise.resolve(layer._alpha);
+    return splitLayersLoadImage(layer.url).then(img => {
+        const iw = img.naturalWidth || 1;
+        const ih = img.naturalHeight || 1;
+        const scale = Math.min(1, 320 / Math.max(1, iw, ih));
+        const w = Math.max(1, Math.round(iw * scale));
+        const h = Math.max(1, Math.round(ih * scale));
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = h;
+        const ctx = cv.getContext('2d', {willReadFrequently: true});
+        ctx.drawImage(img, 0, 0, w, h);
+        const data = ctx.getImageData(0, 0, w, h).data;
+        let minX = w, minY = h, maxX = -1, maxY = -1;
+        for(let y = 0; y < h; y++){
+            const row = y * w;
+            for(let x = 0; x < w; x++){
+                if(data[(row + x) * 4 + 3] > 8){
+                    if(x < minX) minX = x;
+                    if(x > maxX) maxX = x;
+                    if(y < minY) minY = y;
+                    if(y > maxY) maxY = y;
+                }
+            }
+        }
+        layer._alpha = {w, h, data, scale};
+        layer.alphaBox = maxX >= 0 ? {
+            x: Number(layer.bbox?.[0] || 0) + minX / scale,
+            y: Number(layer.bbox?.[1] || 0) + minY / scale,
+            w: Math.max(1, (maxX - minX + 1) / scale),
+            h: Math.max(1, (maxY - minY + 1) / scale)
+        } : null;
+        return layer._alpha;
+    }).catch(() => null);
+}
+
+// 量完全部图层，把变换框换成各自的内容盒（psd/nb3 都是整幅画布层，bbox 本身没有信息量）
+async function splitLayersMeasureAll(){
+    await Promise.all(splitLayersState.layers.map(layer => splitLayersMeasureLayer(layer)));
+    splitLayersState.layers.forEach(layer => {
+        if(layer.alphaBox){
+            layer.bbox = [layer.alphaBox.x, layer.alphaBox.y, layer.alphaBox.w, layer.alphaBox.h];
+            layer.box = splitLayersBoxFor(layer);
+            if(layer.edit){ /* 保留用户已有的位移/缩放 */ }
+        }
+    });
+}
+
+// 光标位置 → 最上层「真正有像素」的图层（自上而下判，和 PS 的取法一致）
+function splitLayersHitTest(clientX, clientY){
+    const board = splitLayersEl('splitLayersBoard');
+    if(!board) return null;
+    const rect = board.getBoundingClientRect();
+    const fit = splitLayersState.view.fit || 1;
+    const bx = (clientX - rect.left) / fit;
+    const by = (clientY - rect.top) / fit;
+    const ordered = splitLayersState.layers.slice()
+        .sort((a, b) => (Number(b.z) || 0) - (Number(a.z) || 0));
+    for(const layer of ordered){
+        if(layer.hidden || !layer._alpha || !layer.box) continue;
+        const edit = layer.edit || {};
+        const box = layer.box;
+        const cx = box.x + box.w / 2;
+        const cy = box.y + box.h / 2;
+        // 画板坐标 → 该层「未变换」坐标（逆掉 translate/rotate/scale）
+        const dx = bx - cx - (Number(edit.tx) || 0);
+        const dy = by - cy - (Number(edit.ty) || 0);
+        const rad = -(Number(edit.rotate) || 0) * Math.PI / 180;
+        const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
+        const sx = (Number(edit.scale) || 1) * (Number(edit.sx) || 1);
+        const sy = (Number(edit.scale) || 1) * (Number(edit.sy) || 1);
+        const u = box.x + rx / (sx || 1) + box.w / 2;
+        const v = box.y + ry / (sy || 1) + box.h / 2;
+        if(u < 0 || v < 0) continue;
+        const a = layer._alpha;
+        const px = Math.floor(u * a.scale);
+        const py = Math.floor(v * a.scale);
+        if(px < 0 || py < 0 || px >= a.w || py >= a.h) continue;
+        if(a.data[(py * a.w + px) * 4 + 3] > 8) return layer;
+    }
+    return null;
+}
+
+function splitLayersSetHover(id){
+    if(splitLayersState.hoverId === id) return;
+    splitLayersState.hoverId = id;
+    const board = splitLayersEl('splitLayersBoard');
+    if(!board) return;
+    board.querySelectorAll('.sl-layer[data-split-node]').forEach(node => {
+        node.classList.toggle('hover', node.getAttribute('data-split-node') === id);
+    });
+}
+
+// 选中层下方悬浮的提示词栏：只对当前选中层发言，把该层单独交给生图模型改。
+function splitLayersSyncPromptBar(){
+    const bar = splitLayersEl('splitLayersPromptBar');
+    if(!bar) return;
+    const layer = splitLayersSelected();
+    bar.hidden = !layer || !splitLayersState.ready;
+    if(!layer) return;
+    const name = splitLayersEl('splitLayersPromptName');
+    if(name) name.textContent = layer.name || layer.id;
+    const box = layer.box;
+    const fit = splitLayersState.view.fit || 1;
+    if(box){
+        bar.style.left = `${Math.max(12, (box.x + box.w / 2) * fit)}px`;
+        bar.style.top = `${Math.min(
+            Math.max(12, (box.y + box.h) * fit + 18),
+            Math.max(12, (splitLayersState.canvas.height || 0) * fit - 96))}px`;
+    }
+}
+
+async function splitLayersGenerateForSelected(){
+    const layer = splitLayersSelected();
+    if(!layer) return toast(tr('smart.splitLayersNoSel'));
+    const input = splitLayersEl('splitLayersPromptInput');
+    const prompt = String(input?.value || '').trim();
+    if(!prompt) return toast(tr('smart.splitLayersPromptEmpty'));
+    const pick = splitLayersNb3Pick();
+    if(!pick) return splitLayersFail(tr('smart.splitLayersNoProvider'));
+    const btn = splitLayersEl('splitLayersPromptRun');
+    if(btn){ btn.disabled = true; btn.classList.add('busy'); }
+    splitLayersSetStatus(tr('smart.splitLayersPromptWorking'), '');
+    try{
+        const res = await fetch('/api/canvas-image-tasks', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                prompt,
+                provider_id: pick.provider_id,
+                model: pick.model,
+                size: '',
+                aspect_ratio: '',
+                resolution: '',
+                n: 1,
+                reference_images: [{url: layer.url, name: layer.name || layer.id}]
+            })
+        });
+        if(!res.ok) throw new Error(await apiErrorText(res));
+        const task = await res.json();
+        const taskId = task.task_id;
+        if(!taskId) throw new Error(tr('smart.splitLayersPromptFailed'));
+        const deadline = Date.now() + 20 * 60 * 1000;
+        while(Date.now() < deadline){
+            await new Promise(r => setTimeout(r, 2500));
+            const poll = await fetch(`/api/canvas-image-tasks/${encodeURIComponent(taskId)}`);
+            if(!poll.ok) throw new Error(`HTTP ${poll.status}`);
+            const t = await poll.json();
+            if(t.status === 'succeeded'){
+                const urls = resultMediaUrls(t.result).map(item => typeof item === 'string' ? item : item?.url).filter(Boolean);
+                if(!urls.length) throw new Error(tr('smart.splitLayersPromptFailed'));
+                splitLayersShowCandidate(layer.id, urls[0]);
+                splitLayersSetStatus(tr('smart.splitLayersPromptDone'), '');
+                return;
+            }
+            if(t.status === 'failed') throw new Error(t.error || tr('smart.splitLayersPromptFailed'));
+        }
+        throw new Error(tr('smart.splitLayersTimeout'));
+    }catch(err){
+        toast(err?.message || String(err));
+        splitLayersSetStatus(tr('smart.splitLayersPromptFailed'), '');
+    }finally{
+        if(btn){ btn.disabled = false; btn.classList.remove('busy'); }
+    }
+}
+
+function splitLayersShowCandidate(layerId, url){
+    splitLayersState.candidate = {layerId, url};
+    const box = splitLayersEl('splitLayersCandidate');
+    const img = splitLayersEl('splitLayersCandidateImg');
+    if(img) img.src = url;
+    if(box) box.hidden = false;
+    refreshIcons();
+}
+
+function splitLayersDiscardCandidate(){
+    splitLayersState.candidate = null;
+    const box = splitLayersEl('splitLayersCandidate');
+    if(box) box.hidden = true;
+    const img = splitLayersEl('splitLayersCandidateImg');
+    if(img) img.removeAttribute('src');
+}
+
+// 替换：只换这一层的像素，保留它的位移/缩放/旋转/层级，其它层一动不动。
+async function splitLayersApplyCandidate(){
+    const candidate = splitLayersState.candidate;
+    if(!candidate) return;
+    const layer = splitLayersState.layers.find(l => l.id === candidate.layerId);
+    if(!layer) return splitLayersDiscardCandidate();
+    layer.url = candidate.url;
+    layer.name = layer.name || layer.id;
+    layer._alpha = null;
+    layer.alphaBox = null;
+    splitLayersDiscardCandidate();
+    await splitLayersMeasureLayer(layer);
+    if(layer.alphaBox){
+        layer.bbox = [layer.alphaBox.x, layer.alphaBox.y, layer.alphaBox.w, layer.alphaBox.h];
+        layer.box = splitLayersBoxFor(layer);
+    }
+    splitLayersRenderBoard();
+    splitLayersRenderList();
+    splitLayersSaveRecord();
+    splitLayersSetStatus(tr('smart.splitLayersPromptReplaced'), '');
+}
+
+// 单层下载：直接拿该层的 PNG（含用户做过的变换就烘焙进去）
+async function splitLayersDownloadLayer(id){
+    const layer = splitLayersState.layers.find(l => l.id === id);
+    if(!layer) return;
+    try{
+        let blob;
+        if(layer.kind === 'text' || splitLayersIsIdentity(layer)){
+            const res = await fetch(layer.url);
+            if(!res.ok) throw new Error(`HTTP ${res.status}`);
+            blob = await res.blob();
+        }else{
+            const {cv, ctx, cw, ch} = splitLayersNewCanvas();
+            await splitLayersCompositeTo(ctx, cw, ch, layer.id);
+            blob = await splitLayersCanvasToBlob(cv);
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${String(layer.name || layer.id).replace(/[\\/:*?"<>|]+/g, '_')}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+    }catch(err){
+        toast(err?.message || String(err));
+    }
+}
+
 function splitLayersBindOnce(){
     const modal = splitLayersEl('splitLayersModal');
     if(!modal || modal.dataset.splitBound === '1') return;
@@ -14373,6 +14655,12 @@ function splitLayersBindOnce(){
         const canvasPick = event.target.closest('[data-split-canvas-pick]');
         if(canvasPick){
             event.stopPropagation();
+            return;
+        }
+        const download = event.target.closest('[data-split-download]');
+        if(download){
+            event.stopPropagation();
+            splitLayersDownloadLayer(download.getAttribute('data-split-download'));
             return;
         }
         // 只认列表行：画板上的层走下面的拖拽手势，点它不该触发「选中」以外的逻辑
@@ -14492,7 +14780,22 @@ function splitLayersBindOnce(){
     let drag = null;
     const onDown = (event) => {
         if(!splitLayersState.ready || splitLayersState.peaMode || event.button !== 0) return;
-        const node = event.target.closest?.('.sl-layer[data-split-node]');
+        let node = event.target.closest?.('.sl-layer[data-split-node]');
+        // 图层是「整幅画布透明 PNG」且画板整体接管指针（CSS: .sl-layer{pointer-events:none}），
+        // 所以点空白处时 target 不是层，要用 alpha 命中测试反查光标下面是哪一层。
+        if(!node){
+            const hit = splitLayersHitTest(event.clientX, event.clientY);
+            if(hit){
+                // 直接置位而不是走 splitLayersSelectLayer：那个函数是「点一下切换」语义，
+                // 这里光标本来就压在已选中的层上，调它会把选中取消掉。
+                if(splitLayersState.selectedId !== hit.id){
+                    splitLayersState.selectedId = hit.id;
+                    splitLayersRenderList();
+                    splitLayersRenderBoard();
+                }
+                node = splitLayersLayerNode(hit.id);
+            }
+        }
         if(!node) return;
         const id = node.getAttribute('data-split-node');
         // 选中会重排画板、旧 node 失效，但这次手势继续 —— 否则「先点一次选中、再点一次才拖」
@@ -14558,6 +14861,42 @@ function splitLayersBindOnce(){
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     document.addEventListener('pointercancel', onUp);
+
+    // 悬停提示 + 悬停即抓：只改 class，不重排画板（重排会让指针下的节点被替换、手感断裂）
+    const boardEl = splitLayersEl('splitLayersBoard');
+    if(boardEl){
+        boardEl.addEventListener('pointermove', (event) => {
+            if(drag || !splitLayersState.ready || splitLayersState.peaMode) return;
+            const direct = event.target.closest?.('.sl-layer[data-split-node]');
+            const hit = direct ? null : splitLayersHitTest(event.clientX, event.clientY);
+            const layer = direct
+                ? splitLayersState.layers.find(l => l.id === direct.getAttribute('data-split-node'))
+                : hit;
+            splitLayersSetHover(layer ? layer.id : '');
+            boardEl.style.cursor = layer && !event.target.closest('[data-split-handle]') ? 'move' : '';
+        });
+        boardEl.addEventListener('pointerleave', () => splitLayersSetHover(''));
+    }
+
+    // 选中层下方的提示词栏
+    const promptRun = splitLayersEl('splitLayersPromptRun');
+    if(promptRun) promptRun.addEventListener('click', () => splitLayersGenerateForSelected());
+    const promptInput = splitLayersEl('splitLayersPromptInput');
+    if(promptInput) promptInput.addEventListener('keydown', (event) => {
+        if(event.key === 'Enter' && !event.shiftKey){
+            event.preventDefault();
+            splitLayersGenerateForSelected();
+        }
+    });
+    const promptClose = splitLayersEl('splitLayersPromptClose');
+    if(promptClose) promptClose.addEventListener('click', () => {
+        const bar = splitLayersEl('splitLayersPromptBar');
+        if(bar) bar.hidden = true;
+    });
+    const candApply = splitLayersEl('splitLayersCandidateApply');
+    if(candApply) candApply.addEventListener('click', () => splitLayersApplyCandidate());
+    const candDiscard = splitLayersEl('splitLayersCandidateDiscard');
+    if(candDiscard) candDiscard.addEventListener('click', () => splitLayersDiscardCandidate());
 
     const opacity = splitLayersEl('splitLayersOpacity');
     if(opacity) opacity.addEventListener('input', () => splitLayersSetOpacity(opacity.value));
@@ -14734,6 +15073,9 @@ async function splitLayersCreateTask(){
                 model: pick.model,
                 image_provider_id: pick.image_provider_id,
                 image_model: pick.image_model,
+                // nb3：一次请求出 N 层（2026-12-14 老板口径）。层数由用户选，提示词后端按层数拼。
+                engine: splitLayersState.engine || 'auto',
+                layer_count: splitLayersState.targetLayers || SPLIT_LAYERS_MIN_LAYERS,
                 // 🚨 mode:'model'（2026-10-10 老板定）= **生图路线**，就是他给的原始方法：
                 //   把**整幅原图**交给图像模型 -> 每个元素单独生成一张**全画幅透明 PNG**
                 //   -> 用模型生成的像素。元素最完整干净。
@@ -14792,6 +15134,9 @@ async function splitLayersPoll(){
         else if(progress.phase === 'refine') ratio = 0.10 + 0.15 * (current / total);
         else if(progress.phase === 'extract') ratio = 0.25 + 0.67 * (current / total);
         else if(progress.phase === 'background') ratio = 0.92;
+        // nb3 一次出多层：上游一次几十秒到 4 分钟，进度只能按阶段给一个大概值
+        else if(progress.phase === 'generate') ratio = 0.35;
+        else if(progress.phase === 'download') ratio = 0.9;
         else if(progress.phase === 'done') ratio = 1;
         splitLayersSetProgress(true, progress.message || tr('smart.splitLayersWorking'), ratio);
         splitLayersSetStatus(progress.message || '', '');
@@ -14827,12 +15172,16 @@ async function splitLayersApplyResult(result){
     const stats = result?.stats || {};
     // 不再往 Photopea 里灌图层：默认视图就是自研画板，渲染是同步的，没有等待外部站点的环节
     splitLayersState.ready = true;
+    // 层是整幅画布透明 PNG：先量出各层真实内容盒，控制点才会贴着内容、命中测试才有掩膜
+    try{ await splitLayersMeasureAll(); }catch(e){ /* 量不出来就退回整幅画布盒子 */ }
     splitLayersRenderBoard();
     splitLayersSetProgress(false);
     splitLayersSetBusy(false);
     // 状态栏一次写到位：层数构成 + 还原度。原先这里写了两遍 SetStatus，第二遍直接把
     // 层数统计覆盖掉了，用户根本看不到；现在合成一条 hint。
+    const notes = Array.isArray(result?.notes) ? result.notes.filter(Boolean) : [];
     const hint = [
+        notes.join('；'),
         splitLayersFidelityText(result?.reconstruction, result?.stats?.redraw),
         result?.bg_pure ? tr('smart.splitLayersBgPure') : tr('smart.splitLayersErased')
     ].filter(Boolean).join(' · ');
@@ -15213,6 +15562,9 @@ function splitLayersRenderList(){
                 <input type="checkbox" class="sl-canvas-check" data-split-canvas-check="${escapeAttr(layer.id)}"${canvasChecked ? ' checked' : ''} aria-label="${escapeAttr(tr('smart.splitLayersSelectForCanvas'))}">
                 <span class="sl-canvas-dot" aria-hidden="true"></span>
             </label>
+            <button type="button" class="sl-download" data-split-download="${escapeAttr(layer.id)}" title="${escapeAttr(tr('smart.splitLayersDownloadLayer'))}">
+                <i data-lucide="download"></i>
+            </button>
         </div>`;
     }).join('');
     refreshIcons();

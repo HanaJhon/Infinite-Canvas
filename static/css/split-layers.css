@@ -622,6 +622,10 @@ body.studio-theme-dark .sl-board {
     cursor: grab;
     user-select: none;
     touch-action: none;
+    /* 🚨 层是「整幅画布透明 PNG」，且层与层完全重叠：不能靠 DOM 命中，
+       否则永远只抓得到最上面那一层。指针交给画板，用 alpha 掩膜做命中测试
+       （splitLayersHitTest）；只有露出控制点的层的 handle 才重新接管指针。 */
+    pointer-events: none;
 }
 
 .sl-layer img { display: block; width: 100%; height: 100%; pointer-events: none; }
@@ -637,6 +641,13 @@ body.studio-theme-dark .sl-board {
 
 .sl-layer.off { opacity: .12 !important; }
 .sl-layer:active { cursor: grabbing; }
+
+/* 悬停高亮：PS 的「鼠标压着谁就亮谁」，不选中也能看清边界；
+   有像素的地方才亮（透明度低的地方本来也看不见），描边交给控制点的父层。 */
+.sl-layer.hover {
+    outline: calc(1.5px * var(--sl-hs, 1)) dashed #93c5fd;
+    outline-offset: calc(2px * var(--sl-hs, 1));
+}
 
 /* 选中：描边 + 控制点。只给选中层画，不选中时画板就是干净的效果图。
    🚨 画板整体被 scale(fit) 缩过（大图时 fit 只有 0.3 量级），控制点和描边会一起缩到
@@ -663,6 +674,16 @@ body.studio-theme-dark .sl-board {
     background: #fff;
     border: calc(1.5px * var(--sl-hs, 1)) solid #2563eb;
     box-sizing: border-box;
+    /* 默认不可见也不可点：只有「选中或悬停」的那一层才亮出控制点（PS 手感） */
+    opacity: 0;
+    pointer-events: none;
+}
+
+.sl-layer.sel .sl-handle,
+.sl-layer.hover .sl-handle {
+    opacity: 1;
+    pointer-events: auto;
+    z-index: 3;
 }
 
 .sl-handle.nw {
@@ -975,3 +996,127 @@ body.studio-theme-dark .sl-select {
     outline: 2px solid var(--strong, #111827);
     outline-offset: 2px;
 }
+
+/* ---------- 拆分 2.0：单层提示词栏 / 候选预览 / 单层下载 ---------- */
+
+/* 选中层下方悬浮的「只改这一层」输入条（位置由 splitLayersSyncPromptBar 算出来） */
+.sl-prompt-bar {
+    position: absolute;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(560px, calc(100% - 48px));
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, .97);
+    border: 1px solid rgba(15, 23, 42, .1);
+    box-shadow: 0 12px 30px rgba(15, 23, 42, .16);
+    transform: translateX(-50%);
+}
+
+.sl-prompt-bar[hidden] { display: none; }
+
+.sl-prompt-name {
+    flex: 0 0 auto;
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 600;
+    color: #2563eb;
+}
+
+.sl-prompt-input {
+    flex: 1 1 200px;
+    min-width: 120px;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(15, 23, 42, .14);
+    font-size: 12.5px;
+    color: #111827;
+    background: #fff;
+    outline: none;
+}
+
+.sl-prompt-input:focus { border-color: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, .2); }
+
+/* 提示词栏在窄窗口里也不能把「生成」压成竖排 */
+.sl-prompt-bar .sl-btn { flex: 0 0 auto; white-space: nowrap; }
+.sl-prompt-bar .sl-prompt-name { flex: 0 0 auto; }
+
+/* 候选预览：替换前先看，替换后只换像素、保位置与层级 */
+.sl-candidate {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    z-index: 45;
+    width: min(320px, 42%);
+    padding: 10px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, .98);
+    border: 1px solid rgba(15, 23, 42, .1);
+    box-shadow: 0 18px 44px rgba(15, 23, 42, .2);
+}
+
+.sl-candidate[hidden] { display: none; }
+
+.sl-candidate-head { font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 8px; }
+
+.sl-candidate img {
+    display: block;
+    width: 100%;
+    max-height: 240px;
+    object-fit: contain;
+    border-radius: 8px;
+    background-color: #f1f5f9;
+    background-image: linear-gradient(45deg, #e2e8f0 25%, transparent 25%),
+        linear-gradient(-45deg, #e2e8f0 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #e2e8f0 75%),
+        linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
+    background-size: 12px 12px;
+    background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+}
+
+.sl-candidate-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+
+/* 图层行右侧的单独下载按钮 */
+.sl-download {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    opacity: 0;
+}
+
+.sl-item:hover .sl-download,
+.sl-item:focus-within .sl-download { opacity: 1; }
+
+.sl-download:hover { background: rgba(15, 23, 42, .06); color: #111827; }
+.sl-download i { width: 14px; height: 14px; }
+
+.sl-prep-engine {
+    font-size: 12px;
+    color: #475569;
+    background: rgba(37, 99, 235, .07);
+    border-radius: 8px;
+    padding: 7px 10px;
+}
+
+.sl-prep-engine.warn { color: #b45309; background: rgba(245, 158, 11, .12); }
+
+.theme-dark .sl-prompt-bar,
+.theme-dark .sl-candidate { background: #22252c; border-color: rgba(148, 163, 184, .2); }
+.theme-dark .sl-prompt-input { background: #1b1e24; border-color: rgba(148, 163, 184, .24); color: #e2e8f0; }
+.theme-dark .sl-download { color: #94a3b8; }
+.theme-dark .sl-download:hover { background: rgba(148, 163, 184, .16); color: #e2e8f0; }
+.theme-dark .sl-prep-engine { color: #cbd5e1; background: rgba(96, 165, 250, .14); }

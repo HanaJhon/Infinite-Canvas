@@ -24,8 +24,8 @@ try{var _g=new URLSearchParams(location.search).get('glass');if(_g){localStorage
     <script src="/static/vendor/js/photopea.min.js?v=1.5.0.1767196800"></script>
     <script src="/static/js/theme.js?v=1.5.0.1794556649"></script>
     <script src="/static/js/touch-mouse.js?v=1.5.0.1767196800"></script>
-    <script src="/static/js/i18n.js?v=1.5.0.1796903329"></script>
-    <link rel="stylesheet" href="/static/css/smart-canvas.css?v=1.5.0.1796900193">
+    <script src="/static/js/i18n.js?v=1.5.0.1797226670"></script>
+    <link rel="stylesheet" href="/static/css/smart-canvas.css?v=1.5.0.1797226670">
     <!-- Skill 市场：浮层样式与逻辑都在共享模块里（gpt-chat 页用同一份），见 static/js/skill-market.js -->
     <link rel="stylesheet" href="/static/css/skill-market.css?v=1.5.0.1767196800">
     <link rel="stylesheet" href="/static/css/split-layers.css?v=1.5.0.1792329089">
@@ -964,6 +964,31 @@ try{var _g=new URLSearchParams(location.search).get('glass');if(_g){localStorage
                     <div class="sl-board-wrap">
                         <div id="splitLayersBoard" class="sl-board"></div>
                         <div id="splitLayersPea" class="sl-pea"></div>
+                        <!-- 拆分 2.0：选中层下方悬浮的「只改这一层」提示词栏。
+                             生成结果先进候选面板预览，点替换才落位（保留该层位移/缩放/层级）。 -->
+                        <div id="splitLayersPromptBar" class="sl-prompt-bar" hidden>
+                            <span class="sl-prompt-name" id="splitLayersPromptName"></span>
+                            <input type="text" id="splitLayersPromptInput" class="sl-prompt-input"
+                                   placeholder="描述这一层要怎么改，例如：皮肤调亮一点">
+                            <button type="button" id="splitLayersPromptRun" class="sl-btn primary">
+                                <i data-lucide="sparkles"></i><span data-i18n="smart.splitLayersPromptGenerate">生成</span>
+                            </button>
+                            <button type="button" id="splitLayersPromptClose" class="sl-mini" aria-label="关闭">
+                                <i data-lucide="x"></i>
+                            </button>
+                        </div>
+                        <div id="splitLayersCandidate" class="sl-candidate" hidden>
+                            <div class="sl-candidate-head" data-i18n="smart.splitLayersPreviewTitle">预览新版本（替换后保留位置与层级）</div>
+                            <img id="splitLayersCandidateImg" alt="">
+                            <div class="sl-candidate-actions">
+                                <button type="button" id="splitLayersCandidateDiscard" class="sl-btn">
+                                    <i data-lucide="undo-2"></i><span data-i18n="smart.splitLayersDiscard">放弃</span>
+                                </button>
+                                <button type="button" id="splitLayersCandidateApply" class="sl-btn primary">
+                                    <i data-lucide="check"></i><span data-i18n="smart.splitLayersReplace">替换</span>
+                                </button>
+                            </div>
+                        </div>
                         <div id="splitLayersOverlay" class="split-layers-overlay">
                             <!-- 预检：先让用户定层数再开跑，避免白跑一次模型 -->
                             <div id="splitLayersPrep" class="sl-prep">
@@ -972,16 +997,19 @@ try{var _g=new URLSearchParams(location.search).get('glass');if(_g){localStorage
                                     <span class="sl-prep-label" data-i18n="smart.splitLayersCountLabel">层数</span>
                                     <select id="splitLayersLayerSelect" class="sl-select" aria-label="拆分层数"></select>
                                 </div>
-                                <div class="sl-prep-row">
+                                <!-- 拆分 2.0：不再手选模型（行保留但隐藏 —— 老链路兜底时 JS 仍要读写它），
+                                     层拆分交给 nano-banana-3 一次出 N 层，选层数就够了。 -->
+                                <div class="sl-prep-row" hidden>
                                     <span class="sl-prep-label" data-i18n="smart.splitLayersChatModel">分析模型</span>
                                     <select id="splitLayersChatProvider" class="sl-select prov" aria-label="分析通道"></select>
                                     <select id="splitLayersChatModel" class="sl-select wide" aria-label="分析模型"></select>
                                 </div>
-                                <div class="sl-prep-row">
+                                <div class="sl-prep-row" hidden>
                                     <span class="sl-prep-label" data-i18n="smart.splitLayersImageModel">生图模型</span>
                                     <select id="splitLayersImageProvider" class="sl-select prov" aria-label="生图通道"></select>
                                     <select id="splitLayersImageModel" class="sl-select wide" aria-label="生图模型"></select>
                                 </div>
+                                <div class="sl-prep-engine" id="splitLayersEngineHint"></div>
                                 <button type="button" id="splitLayersStartBtn" class="sl-btn primary" onclick="splitLayersStartSplit()">
                                     <i data-lucide="scissors"></i><span data-i18n="smart.splitLayersStart">开始拆分</span>
                                 </button>
@@ -1046,7 +1074,7 @@ try{var _g=new URLSearchParams(location.search).get('glass');if(_g){localStorage
 
     <script src="/static/js/skill-market.js?v=1.5.0.1767196800"></script>
     <script src="/static/js/credits-badge.js?v=1.5.0.1794031306"></script>
-    <script src="/static/js/smart-canvas.js?v=1.5.0.1796900993"></script>
+    <script src="/static/js/smart-canvas.js?v=1.5.0.1797226670"></script>
     <!-- 新人引导：必须在 smart-canvas.js 之后加载（要读画布页已有 DOM 与状态） -->
     <script src="/static/js/canvas-tour.js?v=1.5.0.1794031306"></script>
 </body>

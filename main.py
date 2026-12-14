@@ -28465,6 +28465,14 @@ class SplitLayersRequest(BaseModel):
     model: str = ""
     image_provider_id: str = ""
     image_model: str = ""
+    # 🚨 拆分 2.0（2026-12-14 老板）：nano-banana-3 一次请求就能按提示词返回 N 张图
+    #    （实测 3~10 层各返同样张数，单次固定扣费 1400 积分，耗时 96~244s）。
+    #    engine='nb3' 走这条一次出多层的链路；其余值保持老的 analyze→逐层提取。
+    engine: str = "auto"
+    # nb3 模式要的层数（2~10，含背景层）。0 = 用 target_layers。
+    layer_count: int = 0
+    resolution: str = ""        # 1K/2K/4K，留空按原图长边推
+    aspect_ratio: str = ""      # 留空按原图精确比例吸附
     mode: str = "auto"          # auto | local | model（auto/local 都走像素优先，只有 model 才让生图模型重绘元素层）
     # ⚠️ 已废弃：像素优先后不再有「抹除文字」阶段（文字本身就是从原图裁出的像素层，
     #    背景又是「原图减去各层覆盖范围」，文字自然不在背景里）。保留字段只为兼容旧前端。
@@ -29838,6 +29846,213 @@ async def split_save_png(img, prefix="split_layer_"):
     )
 
 
+NB3_SPLIT_MIN_LAYERS = 2
+NB3_SPLIT_MAX_LAYERS = 10
+
+
+def nb3_split_prompt(count: int) -> str:
+    """按层数拼「系统提示词」——用户只选层数，拆什么交给模型看图决定。
+
+    🚨 2026-12-14 老板给的上游实测（Grsai + nano-banana-3，1K/1:1，1400 积分/次）：
+       提示词要 3/4/5/6/8/10 层，分别返回 3/4/5/6/8/10 张；**张数没有硬上限、耗时线性涨**
+       （8 层 244s、10 层 218s）。所以这里只约束「N 层、同尺寸、层外透明、位置不变」，
+       不写死每层的具体描述——写死必然匹配不上新图片。
+    """
+    count = max(NB3_SPLIT_MIN_LAYERS, min(NB3_SPLIT_MAX_LAYERS, int(count or NB3_SPLIT_MIN_LAYERS)))
+    # 🚨 提示词必须随层数变：固定 6 层模板在 3 层时会逼模型硬拆、在 10 层时又漏拆。
+    #    这里给一份「按优先级取前 N-1 个」的清单，模型看图后按实际内容取舍即可。
+    roles = [
+        "主体（人物 / 动物 / 主要物件）",
+        "阴影",
+        "高光与反光",
+        "装饰与细节",
+        "文字",
+        "次要元素",
+        "前景遮挡物",
+        "材质与纹理",
+        "其它可独立元素",
+    ]
+    checklist = "\n".join(
+        f"{i}. 第 {i} 层：{roles[i - 2]}" for i in range(2, count + 1)
+    )
+    return f"""你是专业的图像分层工程师。请仔细分析这张参考图，把它拆成 {count} 个彼此独立、可以单独编辑的图层。
+
+分层顺序（由后到前）：
+1. 第 1 层永远是背景：去掉所有前景主体之后、铺满整幅画面的背景，用画面里已有的纹理自然补全，不留空洞。
+2. 第 2~{count} 层按下面的优先级取画面里真实存在、视觉上能独立取出的内容：
+{checklist}
+3. 不要为了凑够 {count} 层而凭空造画面里没有的东西；元素不够时把相近的小元素合成一层，不要重复、不要空白层。
+
+输出要求（每层都必须满足）：
+- 一共输出 {count} 张图片，全部与参考图**同尺寸、同构图**。
+- 每张只包含该图层的像素，该层以外的区域必须是**完全透明**（alpha = 0）。
+- 元素的位置、大小、角度、光影方向与参考图严格一致：不要重新构图、不要缩放、不要挪动、不要改色调。
+- 不要把整张参考图原样复制进任何一层（第 1 层背景除外：背景层铺满画面，不需要透明）。
+- 严格按层顺序输出，第 1 张就是背景层。
+"""
+
+
+def nb3_split_resolution(width: int, height: int, requested: str = "") -> str:
+    """层分辨率：用户指定优先，否则按原图长边推（与画布其它入口的档位口径一致）。"""
+    value = str(requested or "").strip().lower()
+    if value in {"1k", "2k", "4k"}:
+        return value.upper()
+    # 上游只认 1k/2k/4k：前端若传来 8k/3k 之类，按档位夹紧而不是整句丢掉
+    if value.endswith("k") and value[:-1].strip().isdigit():
+        tier = int(value[:-1].strip())
+        return "4K" if tier >= 4 else ("2K" if tier >= 2 else "1K")
+    long_edge = max(int(width or 0), int(height or 0))
+    if long_edge >= 3200:
+        return "4K"
+    if long_edge >= 1400:
+        return "2K"
+    return "1K"
+
+
+async def run_nb3_split_task(task_id: str, payload: SplitLayersRequest):
+    """一次请求出 N 层（nano-banana-3 多图返回），层与层原位叠放。
+
+    与老的 `run_split_layers_task` 的区别：不分析元素 bbox、不逐层提取像素、不补背景，
+    直接把模型返回的 N 张图当成 N 个整幅画布尺寸的图层（层外透明由提示词约束）。
+    """
+    def progress(phase, current, total, message):
+        with CANVAS_TASK_LOCK:
+            task = CANVAS_TASKS.get(task_id)
+            if task:
+                task.update({
+                    "status": "running",
+                    "updated_at": time.time(),
+                    "progress": {"phase": phase, "current": current,
+                                 "total": total, "message": message},
+                })
+
+    phase = "prepare"
+    try:
+        src_path = output_file_from_url(payload.image_url)
+        if not src_path or not os.path.exists(src_path):
+            raise HTTPException(status_code=400, detail="找不到要拆分的图片")
+        with Image.open(src_path) as img:
+            img.load()
+            width, height = img.size
+        if width < 16 or height < 16:
+            raise HTTPException(status_code=400, detail="图片尺寸过小，无法拆分图层")
+
+        count = int(payload.layer_count or payload.target_layers or 4)
+        count = max(NB3_SPLIT_MIN_LAYERS, min(NB3_SPLIT_MAX_LAYERS, count))
+        provider_id = payload.image_provider_id or payload.provider_id
+        model = payload.image_model or payload.model or "nano-banana-3"
+        resolution = nb3_split_resolution(width, height, payload.resolution)
+        aspect = payload.aspect_ratio or runninghub_aspect_from_size(f"{width}x{height}")
+
+        phase = "generate"
+        progress("generate", 0, count, f"正在一次性生成 {count} 层（上游按层数返回多图）…")
+        _, raw = await generate_ai_image(
+            nb3_split_prompt(count), "",
+            quality="", model=model,
+            reference_images=[payload.image_url],
+            provider_id=provider_id,
+            aspect_ratio=aspect, resolution=resolution,
+        )
+        progress("download", 1, count, "正在下载并规整图层…")
+        try:
+            found = extract_images(raw)
+        except HTTPException:
+            found = []
+        if not found:
+            raise HTTPException(status_code=502, detail="上游没有返回可用图片，请重试或换通道")
+
+        notes = []
+        layers = []
+        # 源图（缩略图）用来识破「模型把整张原图又当一层交回来」——老板的验收里明确不要这一层
+        with Image.open(src_path) as src_img:
+            src_thumb = src_img.convert("RGB").resize((64, 64), Image.LANCZOS)
+        for index, item in enumerate(found):
+            try:
+                url = await save_ai_image_to_output(item, prefix="split_layer_")
+            except Exception as exc:
+                notes.append(f"第 {index + 1} 张保存失败：{exc}")
+                continue
+            local = output_file_from_url(url)
+            try:
+                with Image.open(local) as plate_img:
+                    plate_img.load()
+                    plate = plate_img.convert("RGBA")
+            except Exception as exc:
+                notes.append(f"第 {index + 1} 张读取失败：{exc}")
+                continue
+            # 上游偶尔不按参考图尺寸回图：拉到同尺寸，否则叠放会错位。
+            if plate.size != (width, height):
+                plate = plate.resize((width, height), Image.LANCZOS)
+                url = await split_save_png(plate)
+            alpha_box = plate.getchannel("A").getbbox()
+            if index > 0 and alpha_box is None:
+                notes.append(f"第 {index + 1} 层是全透明的空层（上游没画出内容）")
+                continue
+            if index > 0 and plate.getchannel("A").getextrema()[0] == 255:
+                # 全不透明 + 和原图几乎一样 = 原图复制，直接丢掉，否则画板上等于盖了一张原图
+                diff = ImageChops.difference(
+                    plate.convert("RGB").resize((64, 64), Image.LANCZOS), src_thumb)
+                mean = sum(diff.convert("L").getdata()) / (64 * 64)
+                if mean < 3:
+                    notes.append(f"第 {index + 1} 层与参考图完全相同，已丢弃")
+                    continue
+            layers.append({
+                "id": f"nb3_layer_{index + 1}",
+                "name": "背景" if index == 0 else f"图层 {index + 1}",
+                "kind": "image",
+                "z": index,
+                "bbox": {"x": 0, "y": 0, "width": width, "height": height},
+                "url": url,
+                "method": "model",
+                "opacity": 1.0,
+            })
+        if not layers:
+            raise HTTPException(status_code=502, detail="返回的图片全部无法使用，请重试")
+        if len(layers) < count:
+            notes.append(f"要求 {count} 层，上游实际返回 {len(layers)} 层")
+
+        result = {
+            "source": payload.image_url,
+            "engine": "nb3",
+            "canvas": {"width": width, "height": height},
+            "layers": layers,
+            "erased_text": False,
+            "bg_pure": True,
+            "reconstruction": None,
+            "asked_layers": count,
+            "returned_layers": len(layers),
+            "notes": notes,
+            "stats": {"elements": max(0, len(layers) - 1), "texts": 0, "base": 1,
+                      "redraw": True, "model": len(layers), "local": 0},
+        }
+        print(f"[split-layers][nb3] 完成：要求 {count} 层，返回 {len(layers)} 层，"
+              f"{width}x{height}，{resolution}，{aspect}")
+        progress("done", 1, 1, "拆分完成")
+        with CANVAS_TASK_LOCK:
+            CANVAS_TASKS[task_id].update({
+                "status": "succeeded", "result": result, "error": "",
+                "error_detail": None, "updated_at": time.time(),
+            })
+    except Exception as exc:
+        detail = getattr(exc, "detail", None) or str(exc)
+        print(f"[split-layers][nb3] task {task_id} failed at [{phase}]: {detail}")
+        with CANVAS_TASK_LOCK:
+            CANVAS_TASKS[task_id].update({
+                "status": "failed", "error": str(detail),
+                "error_detail": {
+                    "phase": phase,
+                    "phase_label": {"prepare": "读取图片", "generate": "生成图层",
+                                    "download": "下载图层"}.get(phase, phase),
+                    "message": str(detail),
+                    "advice": ("通道拒绝或余额不足：换一个通道/模型重试"
+                               if split_rejected(exc) else
+                               "确认所选通道支持 nano-banana-3 多图返回后重试"),
+                    "tried": [],
+                },
+                "updated_at": time.time(),
+            })
+
+
 # 「请求被上游直接拒掉」的错误特征 —— 这类错误基本不会产生扣费，换通道重试是安全的。
 # 超时类（524/502）故意不在列：上游可能已经扣了费，再打一次就是重复花钱，
 # 项目里其它生图路径也是这个约定（见 GPT-Image 编辑接口的「已停止自动重试」）。
@@ -30967,8 +31182,14 @@ async def create_split_layers_task(payload: SplitLayersRequest):
             "progress": {"phase": "queued", "current": 0, "total": 0, "message": "排队中"},
             "provider_id": payload.provider_id,
             "model": payload.model,
+            "engine": (payload.engine or "auto").strip().lower(),
         }
-    asyncio.create_task(run_split_layers_task(task_id, payload))
+    engine = (payload.engine or "auto").strip().lower()
+    # nb3：一次请求出 N 层（nano-banana-3 多图返回，单次扣费）；其余走老的逐层提取链路。
+    if engine == "nb3":
+        asyncio.create_task(run_nb3_split_task(task_id, payload))
+    else:
+        asyncio.create_task(run_split_layers_task(task_id, payload))
     return {"task_id": task_id, "status": "queued"}
 
 
