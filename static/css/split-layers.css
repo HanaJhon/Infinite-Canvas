@@ -737,7 +737,8 @@ body.studio-theme-dark .sl-board {
     pointer-events: none;
 }
 
-.sl-layer.off { opacity: .12 !important; }
+/* 🚨 隐藏必须真的看不见：以前留 12% 幽灵做描边参考，老板第一眼就当成「没隐藏成功」 */
+.sl-layer.off { visibility: hidden; }
 .sl-layer:active { cursor: grabbing; }
 
 /* 悬停高亮：PS 的「鼠标压着谁就亮谁」，不选中也能看清边界；
