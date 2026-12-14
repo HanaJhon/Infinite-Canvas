@@ -96,6 +96,11 @@ def main():
     require("function splitNodeExpandLayers(" in js, "缺图层展开（铺到画布）")
     require("function splitNodeSyncLayerUi(" in js, "缺单层提示词条的按需同步")
     # 卡片本体不能有上下栏
+    # 卡片宽高比 = 图片宽高比，图片必须铺满卡片（2026-12-14 老板：没有占满整个卡片）
+    require("function splitNodeCardRatio(" in js, "缺卡片宽高比来源")
+    require("const ratio = splitNodeCardRatio(node);" in js, "imageLayout 没按图片比例算卡片高度")
+    require("const SPLIT_NODE_MIN_HEIGHT = 120;" in js, "缺卡片最小高度")
+    require("node.splitSourceRatio = ratio;" in js, "未拆分状态没记录源图比例")
     require(".split-smart-node .node-head, .split-smart-node .node-hint { display: none !important; }" in css,
             "卡片仍有 head/hint 上下栏")
     require("background: transparent;" in css and ".image-node.split-smart-node" in css, "卡片仍有白底")

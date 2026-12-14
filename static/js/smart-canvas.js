@@ -2989,11 +2989,15 @@ function imageLayout(images, scale=1, node=null){
     if(node?.type === 'smart-3d') return {cols:1, rows:1, ...smart3DLayoutSize(node), thumb:96, single:true};
     if(node?.type === 'smart-hy3d') return {cols:1, rows:1, ...smart3DLayoutSize(node), thumb:96, single:true};
     if(node?.type === 'smart-split'){
-        // 拆分节点：固定尺寸（图片 + 底部浮动条），不跟着图片比例走
+        // 卡片本体就是图片：高度由宽度 × 图片宽高比推出来，图片才能铺满整张卡片
+        const w = Math.max(120, Math.round(Number(node.w) || SPLIT_NODE_WIDTH));
+        const ratio = splitNodeCardRatio(node);
+        const fallback = Math.round(Number(node.h) || SPLIT_NODE_HEIGHT);
+        const h = ratio > 0 ? Math.round(w * ratio) : fallback;
         return {
             cols:1, rows:1,
-            width:Math.round(Number(node.w) || SPLIT_NODE_WIDTH),
-            height:Math.round(Number(node.h) || SPLIT_NODE_HEIGHT),
+            width:w,
+            height:Math.max(SPLIT_NODE_MIN_HEIGHT, Math.min(h, Math.round(w * 3))),
             thumb:96, single:true
         };
     }
@@ -15205,6 +15209,7 @@ const SPLIT_NODE_HEIGHT = 300;
 const SPLIT_NODE_MIN_LAYERS = 2;
 const SPLIT_NODE_MAX_LAYERS = 10;
 const SPLIT_NODE_DEFAULT_LAYERS = 4;
+const SPLIT_NODE_MIN_HEIGHT = 120;
 const SPLIT_NODE_POLL_MS = 1200;
 
 function splitNodeLayerCount(node){
@@ -15247,6 +15252,15 @@ function createSplitNode(x, y){
     render();
     scheduleSave();
     return node;
+}
+
+// 卡片宽高比：拆分结果的画布优先，未拆分时用源图（加载后回写 splitSourceRatio）
+function splitNodeCardRatio(node){
+    const cw = Number(node?.splitResult?.canvas?.width) || 0;
+    const ch = Number(node?.splitResult?.canvas?.height) || 0;
+    if(cw > 0 && ch > 0) return ch / cw;
+    const r = Number(node?.splitSourceRatio) || 0;
+    return r > 0 ? r : 0;
 }
 
 function splitNodeChromeHtml(){
@@ -16022,6 +16036,21 @@ function bindSplitNodeControls(el, node){
         event.preventDefault();
         openSplitNodeLayerEditor(node);
     };
+    const srcImg = el.querySelector('.split-node-source');
+    if(srcImg){
+        const applySourceRatio = () => {
+            const nw = srcImg.naturalWidth || 0;
+            const nh = srcImg.naturalHeight || 0;
+            if(!(nw > 0 && nh > 0)) return;
+            const ratio = nh / nw;
+            if(Math.abs((Number(node.splitSourceRatio) || 0) - ratio) < 0.001) return;
+            node.splitSourceRatio = ratio;
+            render();
+            scheduleSave();
+        };
+        if(srcImg.complete) setTimeout(applySourceRatio, 0);
+        else srcImg.addEventListener('load', applySourceRatio, {once:true});
+    }
     const boardEl = el.querySelector('.split-node-board');
     if(boardEl && node.splitStatus === 'done'){
         splitNodeFitBoard(el, node);
