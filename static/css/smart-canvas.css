@@ -3341,7 +3341,8 @@ body.smart-node-resize .split-card-resize { opacity: 1; }
 .split-smart-node .node-head .node-title, .split-smart-node .node-hint { display:none; }
 .split-smart-node .node-actions { display:none; }
 .split-smart-node .node-body { padding:0; height:100%; }
-.split-smart-node .split-node-stage.is-done { position:relative; height:100%; }
+.split-smart-node .split-node-stage.is-done { position:relative; height:100%; overflow:visible; }
+/* 提示词栏在卡片外侧，不能被舞台裁掉；图片圆角仍由 .split-node-frame 的 overflow:hidden 保证 */
 .split-smart-node .split-node-frame { position:absolute; inset:0; border-radius:14px; overflow:hidden; box-shadow:0 12px 30px var(--shadow); background:var(--soft); }
 .split-smart-node .split-node-bar { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); justify-content:center; background:rgba(255,255,255,.94); border:1px solid var(--line); border-radius:999px; padding:5px 7px; box-shadow:0 10px 24px rgba(15,23,42,.16); backdrop-filter:blur(10px); z-index:7; opacity:0; pointer-events:none; transition:opacity .14s ease; }
 .theme-dark .split-smart-node .split-node-bar { background:rgba(15,23,42,.9); }

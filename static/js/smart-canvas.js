@@ -15694,6 +15694,13 @@ function bindSplitLayerUi(ui, node, el){
         return (node.splitResult?.layers || []).find(l => l.id === selId) || null;
     };
     ui.addEventListener('pointerdown', event => event.stopPropagation());
+    ui.addEventListener('keydown', event => {
+        if(event.key !== 'Enter') return;
+        if(!event.target.closest?.('[data-split-layer-prompt]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        ui.querySelector('[data-split-layer-act="run"]')?.click();
+    });
     ui.addEventListener('click', event => {
         const btn = event.target.closest?.('[data-split-layer-act]');
         if(!btn) return;
