@@ -2954,6 +2954,15 @@ function imageLayout(images, scale=1, node=null){
     if(node?.type === 'smart-llm') return {cols:1, rows:1, ...smartLlmLayoutSize(node), thumb:96, single:true};
     if(node?.type === 'smart-3d') return {cols:1, rows:1, ...smart3DLayoutSize(node), thumb:96, single:true};
     if(node?.type === 'smart-hy3d') return {cols:1, rows:1, ...smart3DLayoutSize(node), thumb:96, single:true};
+    if(node?.type === 'smart-split'){
+        // 拆分节点：固定尺寸（图片 + 底部浮动条），不跟着图片比例走
+        return {
+            cols:1, rows:1,
+            width:Math.round(Number(node.w) || SPLIT_NODE_WIDTH),
+            height:Math.round(Number(node.h) || SPLIT_NODE_HEIGHT),
+            thumb:96, single:true
+        };
+    }
     if(node?.type === 'smart-loop'){
         const explicitW = Number(node.w);
         const explicitH = Number(node.h);
@@ -13121,6 +13130,7 @@ function nodeBodyHtml(node, layout){
     if(node.type === 'smart-prompt') return promptNodeBodyHtml(node);
     if(node.type === 'smart-llm') return smartLlmBodyHtml(node);
     if(node.type === 'smart-loop') return smartLoopBodyHtml(node);
+    if(node.type === 'smart-split') return splitNodeBodyHtml(node);
     const imgs = (node.images || []).map(imageForDisplay);
     if(node.jimengPending && node.jimengPending.submitId && imgs.length === 0){
         return jimengPendingBodyHtml(node, layout);
@@ -14452,12 +14462,6 @@ function splitLayersSetBusy(busy){
 function splitLayersSyncCanvasAction(){
     const has = splitLayersState.layers.length > 0 && splitLayersState.ready;
     const count = splitLayersState.selectedCanvasIds.length;
-    for(const id of ['splitLayersToCanvasBtn', 'splitLayersToCanvasSideBtn']){
-        const btn = splitLayersEl(id);
-        if(btn) btn.disabled = !has || Boolean(splitLayersState.busy);
-    }
-    const badge = splitLayersEl('splitLayersToCanvasCount');
-    if(badge) badge.textContent = count ? `· ${count}` : '';
     const mergeBtn = splitLayersEl('splitLayersMergeBtn');
     if(mergeBtn) mergeBtn.disabled = !has || Boolean(splitLayersState.busy);
     const mergeCount = splitLayersEl('splitLayersMergeCount');
@@ -15126,6 +15130,7 @@ function openSplitLayersEditor(nodeId, index){
 }
 
 function closeSplitLayersEditor(){
+    splitNodeSyncFromPanel();
     // 🚨 必须在清空 state **之前**留存 —— 下面几行就把 layers / ready 全清了。
     //    这里存的是「用户关窗那一刻」的最终样子（含关窗前的排序 / 显隐 / 变换 / 文字改动）。
     splitLayersSaveRecord();
@@ -15151,6 +15156,335 @@ function closeSplitLayersEditor(){
     splitLayersState.selectedCanvasIds = [];
     splitLayersState.recordMeta = null;
     splitLayersState.imageCache = {};
+}
+
+/* ---------- 拆分图层节点（2026-12-14 老板口径）----------
+   拆分从「工具栏弹窗」变成画布节点：
+   · 节点里只放来源图 + 底部浮动条（层数步进 + 开始拆分），完成态直接画合并图；
+   · 没有接「带图片的节点」时按钮置灰不可点；
+   · 双击（仅完成态）才展开原有完整面板，面板里的记录/侧栏/撤销重做全部照旧。 */
+const SPLIT_NODE_WIDTH = 360;
+const SPLIT_NODE_HEIGHT = 300;
+const SPLIT_NODE_MIN_LAYERS = 2;
+const SPLIT_NODE_MAX_LAYERS = 10;
+const SPLIT_NODE_DEFAULT_LAYERS = 4;
+const SPLIT_NODE_POLL_MS = 1200;
+
+function splitNodeLayerCount(node){
+    const n = Math.round(Number(node?.splitLayerCount) || SPLIT_NODE_DEFAULT_LAYERS);
+    return Math.max(SPLIT_NODE_MIN_LAYERS, Math.min(SPLIT_NODE_MAX_LAYERS, n));
+}
+
+function splitNodeLayerCountText(node){
+    return String(tr('smart.splitNodeLayers') || '{count} 层').replace('{count}', String(splitNodeLayerCount(node)));
+}
+
+// 上游第一张图片 = 拆分来源。和图片节点「引用了谁」用的是同一套展开逻辑（分组会摊平）。
+function splitNodeInputImage(node){
+    const inputs = typeof inputNodesFor === 'function' ? (inputNodesFor(node) || []) : [];
+    for(const input of inputs){
+        const items = typeof imagesForNode === 'function' ? (imagesForNode(input) || []) : [];
+        const hit = items.find(item => item?.url && (item.kind || 'image') !== 'video');
+        if(hit) return {url: hit.url, nodeId: input.id, name: hit.name || input.title || ''};
+    }
+    return null;
+}
+
+function createSplitNode(x, y){
+    pushUndo();
+    const node = {
+        id: (typeof uid === 'function' ? uid('split') : `split_${Date.now()}`),
+        type: 'smart-split',
+        title: tr('smart.splitNodeTitle'),
+        x, y,
+        w: SPLIT_NODE_WIDTH,
+        h: SPLIT_NODE_HEIGHT,
+        splitLayerCount: SPLIT_NODE_DEFAULT_LAYERS,
+        splitStatus: 'idle',
+        created_at: new Date().toISOString()
+    };
+    nodes.push(node);
+    selectedId = node.id;
+    selectedIds = [];
+    selectedImage = {nodeId:'', index:-1};
+    render();
+    scheduleSave();
+    return node;
+}
+
+function splitNodeBarHtml(node){
+    const running = node.splitStatus === 'running';
+    const hasInput = Boolean(splitNodeInputImage(node));
+    const canRun = hasInput && !running;
+    const runLabel = running ? tr('smart.splitLayersAnalyzing') : tr('smart.splitNodeStart');
+    return `<div class="split-node-bar">
+        <button class="split-node-step" type="button" data-split-act="dec" ${running ? 'disabled' : ''} title="${escapeHtml(tr('smart.splitNodeLess'))}">−</button>
+        <span class="split-node-count">${escapeHtml(splitNodeLayerCountText(node))}</span>
+        <button class="split-node-step" type="button" data-split-act="inc" ${running ? 'disabled' : ''} title="${escapeHtml(tr('smart.splitNodeMore'))}">+</button>
+        <button class="split-node-run" type="button" data-split-act="run" ${canRun ? '' : 'disabled'}>${escapeHtml(runLabel)}</button>
+    </div>`;
+}
+
+function splitNodeBodyHtml(node){
+    const status = node.splitStatus || 'idle';
+    if(status === 'running'){
+        const text = node.splitProgressText || tr('smart.splitLayersAnalyzing');
+        const ratio = Math.max(0.05, Math.min(1, Number(node.splitProgressRatio) || 0.08));
+        // 加载态照「生成图片」的进度卡片：骨架光带 + 当前阶段文字
+        return `<div class="split-node-stage is-loading">
+            <div class="split-node-skeleton" style="--split-node-progress:${(ratio * 100).toFixed(1)}%"></div>
+            <div class="split-node-loading"><span class="split-node-spinner"></span><span>${escapeHtml(text)}</span></div>
+        </div>`;
+    }
+    if(status === 'error'){
+        return `<div class="split-node-stage is-error">
+            <div class="split-node-error-title">${escapeHtml(tr('smart.splitLayersFailed'))}</div>
+            <div class="split-node-error-text">${escapeHtml(node.splitError || tr('smart.splitLayersFailed'))}</div>
+        </div>`;
+    }
+    if(status === 'done' && node.splitResult?.layers?.length){
+        return `<div class="split-node-stage is-done">
+            <canvas class="split-node-merged-canvas"></canvas>
+            <div class="split-node-done-hint">${escapeHtml(tr('smart.splitNodeDoneHint'))}</div>
+        </div>`;
+    }
+    const src = splitNodeInputImage(node);
+    if(!src){
+        return `<div class="split-node-stage is-idle is-empty">
+            <span class="split-node-empty-icon"><i data-lucide="layers"></i></span>
+            <div class="split-node-empty-title">${escapeHtml(tr('smart.splitNodeNeedInput'))}</div>
+            <div class="split-node-empty-sub">${escapeHtml(tr('smart.splitNodeNeedInputSub'))}</div>
+        </div>`;
+    }
+    return `<div class="split-node-stage is-idle"><img class="split-node-source" src="${escapeHtml(src.url)}" alt=""></div>`;
+}
+
+// 合并图：直接复用面板的合成实现（只有一份变换逻辑），临时借用面板 state，画完立刻还原。
+async function splitNodePaintMerged(canvasEl, node){
+    const result = node?.splitResult;
+    if(!canvasEl || !Array.isArray(result?.layers) || !result.layers.length) return;
+    const cw = Math.max(1, Math.round(Number(result.canvas?.width) || 0));
+    const ch = Math.max(1, Math.round(Number(result.canvas?.height) || 0));
+    if(canvasEl.width !== cw) canvasEl.width = cw;
+    if(canvasEl.height !== ch) canvasEl.height = ch;
+    const ctx = canvasEl.getContext('2d');
+    ctx.clearRect(0, 0, cw, ch);
+    const keep = {layers: splitLayersState.layers, canvas: splitLayersState.canvas, ready: splitLayersState.ready};
+    try{
+        splitLayersState.layers = result.layers;
+        splitLayersState.canvas = {width: cw, height: ch};
+        splitLayersState.ready = true;
+        await splitLayersCompositeTo(ctx, cw, ch, '');
+    }catch(err){
+        console.warn('[split-node] 合并图绘制失败', err);
+    }finally{
+        splitLayersState.layers = keep.layers;
+        splitLayersState.canvas = keep.canvas;
+        splitLayersState.ready = keep.ready;
+    }
+}
+
+async function splitNodeRun(node){
+    if(!node || node.splitStatus === 'running') return;
+    const src = splitNodeInputImage(node);
+    if(!src){ toast(tr('smart.splitNodeNeedInput')); return; }
+    const nb3 = splitLayersNb3Pick();
+    if(!nb3){ toast(tr('smart.splitLayersNoProvider')); return; }
+    node.splitStatus = 'running';
+    node.splitProgressText = tr('smart.splitLayersAnalyzing');
+    node.splitProgressRatio = 0.05;
+    node.splitError = '';
+    node.splitSourceUrl = src.url;
+    render();
+    scheduleSave();
+    try{
+        const layerCount = splitNodeLayerCount(node);
+        const res = await fetch('/api/split-layers-tasks', {
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({
+                image_url: src.url,
+                provider_id: '',
+                model: '',
+                image_provider_id: nb3.provider_id,
+                image_model: nb3.model,
+                engine:'nb3',
+                layer_count: layerCount,
+                mode:'model',
+                erase_text:false,
+                pure_background:true,
+                target_layers: layerCount
+            })
+        });
+        if(!res.ok){
+            let detail = `HTTP ${res.status}`;
+            try{ const body = await res.json(); detail = body.detail || detail; }catch(e){}
+            throw new Error(detail);
+        }
+        const data = await res.json();
+        splitNodePoll(node.id, data.task_id || '', Date.now());
+    }catch(err){
+        node.splitStatus = 'error';
+        node.splitError = err?.message || String(err);
+        render();
+        scheduleSave();
+    }
+}
+
+function splitNodePoll(nodeId, taskId, startedAt){
+    if(!taskId){
+        const node = nodes.find(n => n.id === nodeId);
+        if(node){ node.splitStatus = 'error'; node.splitError = tr('smart.splitLayersFailed'); render(); scheduleSave(); }
+        return;
+    }
+    const tick = async () => {
+        const live = nodes.find(n => n.id === nodeId);
+        if(!live || live.splitStatus !== 'running') return;
+        if(Date.now() - startedAt > SPLIT_LAYERS_TIMEOUT_MS){
+            live.splitStatus = 'error';
+            live.splitError = tr('smart.splitLayersTimeout');
+            render();
+            scheduleSave();
+            return;
+        }
+        try{
+            const res = await fetch(`/api/split-layers-tasks/${encodeURIComponent(taskId)}`);
+            if(!res.ok) throw new Error(`HTTP ${res.status}`);
+            const task = await res.json();
+            const progress = task.progress || {};
+            const total = Math.max(1, Number(progress.total) || 1);
+            const current = Number(progress.current) || 0;
+            let ratio = 0.1;
+            if(progress.phase === 'analyze') ratio = 0.08;
+            else if(progress.phase === 'refine') ratio = 0.15 + 0.15 * (current / total);
+            else if(progress.phase === 'extract') ratio = 0.3 + 0.6 * (current / total);
+            else if(progress.phase === 'generate') ratio = 0.4;
+            else if(progress.phase === 'download') ratio = 0.9;
+            else if(progress.phase === 'done') ratio = 1;
+            live.splitProgressText = progress.message || tr('smart.splitLayersWorking');
+            live.splitProgressRatio = ratio;
+            render();
+            if(task.status === 'succeeded'){
+                const result = task.result || {};
+                const layers = Array.isArray(result?.layers) ? result.layers.slice() : [];
+                layers.sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0));
+                live.splitResult = {
+                    canvas: {width: Number(result?.canvas?.width) || 0, height: Number(result?.canvas?.height) || 0},
+                    layers,
+                    meta: result?.meta || null
+                };
+                live.splitStatus = layers.length ? 'done' : 'error';
+                if(!layers.length) live.splitError = tr('smart.splitLayersEmpty');
+                live.splitProgressText = '';
+                live.splitProgressRatio = 0;
+                render();
+                scheduleSave();
+                return;
+            }
+            if(task.status === 'failed'){
+                live.splitStatus = 'error';
+                live.splitError = task.error || tr('smart.splitLayersFailed');
+                render();
+                scheduleSave();
+                return;
+            }
+        }catch(err){
+            console.warn('[split-node] poll error', err);
+        }
+        setTimeout(tick, SPLIT_NODE_POLL_MS);
+    };
+    setTimeout(tick, SPLIT_NODE_POLL_MS);
+}
+
+// 双击（仅完成态）打开完整面板：记录优先，其次用节点里存的结果还原
+function openSplitNodeLayerEditor(node){
+    if(!node || node.splitStatus !== 'done' || !node.splitResult?.layers?.length) return;
+    const modal = splitLayersEl('splitLayersModal');
+    if(!modal) return;
+    splitLayersState.open = true;
+    splitLayersState.nodeId = node.id;
+    splitLayersState.imageIndex = 0;
+    splitLayersState.source = node.splitSourceUrl || node.splitResult?.layers?.find(l => l?.url)?.url || '';
+    splitLayersState.layers = [];
+    splitLayersState.selectedId = '';
+    splitLayersState.selectedCanvasIds = [];
+    splitLayersState.ready = false;
+    splitLayersState.taskId = '';
+    splitLayersState.canvas = {width:0, height:0};
+    splitLayersResetHistory();
+    splitLayersState.view = {fit:1};
+    splitLayersState.imageCache = {};
+    if(splitLayersState.pollTimer){ clearTimeout(splitLayersState.pollTimer); splitLayersState.pollTimer = null; }
+    splitLayersBindOnce();
+    modal.classList.add('open');
+    const sub = splitLayersEl('splitLayersSubtitle');
+    if(sub) sub.textContent = node.title || tr('smart.splitNodeTitle');
+    splitLayersRenderList();
+    splitLayersRenderBoard();
+    refreshIcons();
+    const record = splitLayersReadRecord(node.id, 0, splitLayersState.source);
+    if(record){
+        splitLayersRestoreRecord(record);
+        return;
+    }
+    splitLayersState.canvas = {
+        width: Number(node.splitResult?.canvas?.width) || 0,
+        height: Number(node.splitResult?.canvas?.height) || 0
+    };
+    splitLayersState.layers = node.splitResult.layers.slice();
+    splitLayersState.ready = true;
+    splitLayersState.targetLayers = splitNodeLayerCount(node);
+    splitLayersState.recordMeta = node.splitResult.meta || null;
+    splitLayersRenderList();
+    splitLayersRenderBoard();
+    splitLayersSetBusy(false);
+    splitLayersSetProgress(false);
+    splitLayersSetStatus(tr('smart.splitLayersReady'), '');
+}
+
+// 面板关窗时把最终结果写回节点（排序/显隐/变换/文字改动都要带回画布上的合并图）
+function splitNodeSyncFromPanel(){
+    const nodeId = splitLayersState.nodeId || '';
+    const node = nodes.find(n => n.id === nodeId && n.type === 'smart-split');
+    if(!node) return;
+    if(!splitLayersState.ready || !splitLayersState.layers.length) return;
+    node.splitResult = {
+        canvas: {width: Number(splitLayersState.canvas.width) || 0, height: Number(splitLayersState.canvas.height) || 0},
+        layers: splitLayersState.layers.slice(),
+        meta: splitLayersState.recordMeta || node.splitResult?.meta || null
+    };
+    node.splitStatus = 'done';
+    node.splitSourceUrl = node.splitSourceUrl || splitLayersState.source || '';
+    node.splitLayerCount = Math.max(SPLIT_NODE_MIN_LAYERS, Math.min(SPLIT_NODE_MAX_LAYERS, Number(splitLayersState.targetLayers) || splitNodeLayerCount(node)));
+    render();
+    scheduleSave();
+}
+
+function bindSplitNodeControls(el, node){
+    el.querySelectorAll('[data-split-act]').forEach(btn => {
+        btn.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if(btn.disabled) return;
+            const act = btn.dataset.splitAct;
+            if(act === 'inc' || act === 'dec'){
+                const next = splitNodeLayerCount(node) + (act === 'inc' ? 1 : -1);
+                node.splitLayerCount = Math.max(SPLIT_NODE_MIN_LAYERS, Math.min(SPLIT_NODE_MAX_LAYERS, next));
+                render();
+                scheduleSave();
+                return;
+            }
+            if(act === 'run') splitNodeRun(node);
+        });
+    });
+    el.ondblclick = event => {
+        event.stopPropagation();
+        if(node.splitStatus !== 'done') return;
+        event.preventDefault();
+        openSplitNodeLayerEditor(node);
+    };
+    const canvasEl = el.querySelector('.split-node-merged-canvas');
+    if(canvasEl) splitNodePaintMerged(canvasEl, node);
 }
 
 // 失败卡片：不只是「失败了」，而是「卡在哪一步 + 为什么 + 下一步怎么办」。
@@ -15661,57 +15995,6 @@ function splitLayersDownloadBlob(blob, filename){
     setTimeout(() => URL.revokeObjectURL(link.href), 4000);
 }
 
-async function splitLayersToCanvas(){
-    const source = nodes.find(n => n.id === splitLayersState.nodeId);
-    if(!source){ toast(tr('smart.splitLayersNoNode')); return; }
-    const selected = new Set(splitLayersState.selectedCanvasIds);
-    const hasSelection = selected.size > 0;
-    // 未勾选时保持旧行为：铺出全部可导出图层；勾选后只铺勾选项，文字层也可作为图片节点导出。
-    const pickable = splitLayersState.layers
-        .slice()
-        .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0))
-        .filter(l => (!hasSelection || selected.has(l.id)) && (l.url || l.kind === 'text'));
-    if(!pickable.length){ toast(tr('smart.splitLayersNothingToCanvas')); return; }
-    splitLayersSetBusy(true);
-    splitLayersSetStatus(tr('smart.splitLayersToCanvasWorking'), '');
-    try{
-        pushUndo();
-        const rect = nodeRect(source);
-        let offsetX = rect.x + rect.width + 200;
-        const created = [];
-        for(const layer of pickable){
-            splitLayersEnsureEditable(layer);
-            // 画板上动过就把变换烘进图里再上传 —— 画布节点只能存服务端 URL
-            let url = layer.url;
-            if(!url || !splitLayersIsIdentity(layer)){
-                const {cv, ctx, cw, ch} = splitLayersNewCanvas();
-                await splitLayersCompositeTo(ctx, cw, ch, layer.id);
-                url = await splitLayersUploadCanvas(cv, `${layer.name || layer.id}.png`);
-            }
-            const newNode = createImageNodeAt(
-                {x:offsetX, y:rect.y},
-                [{url, name:`${layer.name || layer.id}.png`}],
-                {select:false, skipUndo:true}
-            );
-            if(newNode){
-                newNode.title = layer.name || 'Layer';
-                created.push(newNode.id);
-            }
-            offsetX += 240;
-        }
-        if(!created.length){ toast(tr('smart.splitLayersNothingToCanvas')); return; }
-        selectedIds = created.slice();
-        selectedId = created[0];
-        render();
-        scheduleSave();
-        toast(`${tr('smart.splitLayersToCanvasDone')} (${created.length})`);
-    }catch(err){
-        toast(err?.message || String(err));
-    }finally{
-        splitLayersSetBusy(false);
-    }
-}
-
 async function runJimengUpscale(node, index){
     node = liveSmartNode(node) || node;
     const item = imageForDisplay(node?.images?.[index]);
@@ -15905,6 +16188,7 @@ function render(){
         const is3D = isSmart3DNode(node);
         const isHy3d = isHy3dNode(node);
         const isSmartGroup = node.type === 'smart-group';
+        const isSplit = node.type === 'smart-split';
         const isCompactMember = isSmartGroupCompactMember(node);
         const isImageNode = node.type === 'smart-image' || !node.type;
         const isJimengPending = Boolean(node.jimengPending && node.jimengPending.submitId && imgs.length === 0);
@@ -15921,19 +16205,20 @@ function render(){
         // 仅在「已有场景」时显示：空场景/生成失败的提示由舞台中央的占位层负责，避免同一句话重复出现，
         // 也避免生成失败时标题栏错误地显示「连接上传后点生成」。
         const headSub = (is3D && smart3DHasScene(node)) ? `<span class="node-head-sub">${escapeHtml(tr('smart.3dDragHint'))}</span>` : (isHy3d && hy3dHasContent(node)) ? `<span class="node-head-sub">${escapeHtml(tr('smart.3dDragHint'))}</span>` : '';
-        const hint = (is3D || isHy3d || isLlm) ? '' : isSmartGroup ? '双击添加 · 拖入归组 · 选中后生成' : isMinimax ? 'Timeline editing' : isError ? '只可删除' : isPending ? escapeHtml(tr('smart.hintPending')) : (imgs.length > 1 ? escapeHtml(tr('smart.hintMulti')) : imgs.length ? escapeHtml(tr('smart.hintSingle')) : escapeHtml(tr('smart.hintEmpty')));
-        const html = `<div class="image-node ${isEmpty ? 'empty-node' : ''} ${isError ? 'node-error' : ''} ${isGroup ? 'group-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLlm ? 'smart-llm-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isMinimax ? 'minimax-smart-node' : ''} ${(is3D || isHy3d) ? 'smart3d-node' : ''} ${isHy3d ? 'smart-hy3d-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;height:${layout.height}px">
+        const hint = (is3D || isHy3d || isLlm) ? '' : isSmartGroup ? '双击添加 · 拖入归组 · 选中后生成' : isMinimax ? 'Timeline editing' : isSplit ? escapeHtml(tr('smart.splitNodeHint')) : isError ? '只可删除' : isPending ? escapeHtml(tr('smart.hintPending')) : (imgs.length > 1 ? escapeHtml(tr('smart.hintMulti')) : imgs.length ? escapeHtml(tr('smart.hintSingle')) : escapeHtml(tr('smart.hintEmpty')));
+        const html = `<div class="image-node ${isEmpty ? 'empty-node' : ''} ${isError ? 'node-error' : ''} ${isGroup ? 'group-node' : ''} ${isHistory ? 'history-group-node' : ''} ${isPrompt ? 'prompt-smart-node' : ''} ${isLlm ? 'smart-llm-node' : ''} ${isLoop ? 'loop-smart-node' : ''} ${isMinimax ? 'minimax-smart-node' : ''} ${(is3D || isHy3d) ? 'smart3d-node' : ''} ${isHy3d ? 'smart-hy3d-node' : ''} ${isSmartGroup ? 'smart-group-node' : ''} ${isSplit ? 'split-smart-node' : ''} ${isCompactMember ? 'smart-group-member-node' : ''} ${isNodeSelected(node.id) ? 'selected' : ''} ${(dragState?.groupIds?.includes(node.id) || dragState?.id === node.id) ? 'dragging' : ''} ${node.running ? 'node-running' : ''} ${isPending ? 'node-pending' : ''}" data-id="${escapeHtml(node.id)}" style="left:${node.x || 0}px;top:${node.y || 0}px;width:${layout.width}px;height:${layout.height}px">
 
             <div class="node-head"><div class="node-title">${title}</div>${headSub}<div class="node-actions">${deleteBtn}</div></div>
             ${!isEmpty && !isGroup && !isMinimax && !is3D && !isHy3d ? `<div class="floating-node-actions"><button class="mini-x node-delete" type="button" title="${escapeHtml(tr('smart.deleteNode'))}"><i data-lucide="trash-2"></i></button></div>` : ''}
             ${smartNodeToolbarHtml(node)}${smartGroupToolbarHtml(node)}
             ${runTimePillHtml(node)}
             <div class="node-body">${body}</div>
+            ${isSplit ? splitNodeBarHtml(node) : ''}
             ${isCompactMember && (isPrompt || isLoop) ? '<div class="smart-group-member-grab" title="拖动移出分组"></div>' : ''}
             ${hint ? `<div class="node-hint">${hint}</div>` : ''}
             ${imgs.length || node.pending || isQueued || isJimengPending || isPrompt || isLoop || isLlm || isMinimax || is3D || isHy3d || isSmartGroup ? '<div class="node-resize-handle" data-resize="1"></div>' : ''}
             <div class="node-port port-in" data-port="in" title="input"></div>
-            <div class="node-port port-out" data-port="out" title="output"></div>
+            ${isSplit ? '' : '<div class="node-port port-out" data-port="out" title="output"></div>'}
         </div>`;
         return {node, html};
     });
@@ -17194,6 +17479,7 @@ function bindNodeEvents(){
             render();
         };
         if(nodeForControls?.type !== 'smart-group') el.ondblclick = e => e.stopPropagation();
+        if(nodeForControls?.type === 'smart-split') bindSplitNodeControls(el, nodeForControls);
         const nodeDrop = el.querySelector('.node-drop');
         nodeDrop?.addEventListener('mousedown', e => {
             if(e.button !== 0) return;
@@ -27045,6 +27331,7 @@ function createNodeFromMenu(type){
     else if(type === 'minimax') created = createMinimaxNode(p.x - 520, p.y - 320);
     else if(type === '3d') created = create3DNode(p.x - 280, p.y - 235);
     else if(type === 'hy3d') created = createHy3dNode(p.x - 260, p.y - 230);
+    else if(type === 'split') created = createSplitNode(p.x - SPLIT_NODE_WIDTH / 2, p.y - SPLIT_NODE_HEIGHT / 2);
     // 附件不再是独立的创建入口：附件本质上就是上传节点里的 file/text 媒体卡片，
     // 所以「附件」卡片已从创建菜单移除，统一走上传（type='image'）。
     else created = createImageNodeAt(p);
