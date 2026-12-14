@@ -136,6 +136,89 @@ def test_single_layer_tools_exist():
     assert "function splitLayersGptGateOpen(){\n    if(splitLayersNb3Pick()) return true;" in js
 
 
+def test_run_task_passes_dict_references():
+    """整条链路实跑一遍：老板那次失败是 generate_ai_image 拿到字符串参考图
+    （"卡在 生成图层 / 'str' object has no attribute 'get'"），这里钉住参考图是 dict。"""
+    from PIL import Image
+
+    out = os.path.join(ROOT, "output")
+    os.makedirs(out, exist_ok=True)
+    src_url = "/output/_nb3_test_src.png"
+    Image.new("RGB", (128, 96), (40, 80, 120)).save(os.path.join(out, "_nb3_test_src.png"))
+    # 第 1 层：整幅不透明背景（和源图不同色，「原图副本」检查不会误杀）；
+    # 第 2 层：左侧一块不透明内容 + 其余透明
+    plate_bg = Image.new("RGBA", (128, 96), (90, 140, 60, 255))
+    plate_bg.save(os.path.join(out, "_nb3_test_l1.png"))
+    plate_fg = Image.new("RGBA", (128, 96), (0, 0, 0, 0))
+    plate_fg.paste((230, 90, 60, 255), (0, 0, 40, 96))
+    plate_fg.save(os.path.join(out, "_nb3_test_l2.png"))
+    urls = ["/output/_nb3_test_l1.png", "/output/_nb3_test_l2.png"]
+
+    seen = {}
+
+    async def fake_generate(prompt, size, quality, model, reference_images=None,
+                            provider_id="comfly", **kwargs):
+        seen["refs"] = reference_images
+        seen["prompt"] = prompt
+        return {"type": "url", "value": urls[0]}, {"data": {"result": {"images": list(urls)}}}
+
+    originals = (main.generate_ai_image, main.CANVAS_TASKS.get("nb3-test"))
+    main.generate_ai_image = fake_generate
+    main.CANVAS_TASKS["nb3-test"] = {"status": "queued"}
+    try:
+        req = main.SplitLayersRequest(image_url=src_url, engine="nb3", layer_count=3,
+                                      provider_id="grsai", image_model="nano-banana-3")
+        asyncio.run(main.run_nb3_split_task("nb3-test", req))
+        task = main.CANVAS_TASKS["nb3-test"]
+    finally:
+        main.generate_ai_image = originals[0]
+        main.CANVAS_TASKS.pop("nb3-test", None)
+
+    assert task["status"] == "succeeded", task.get("error_detail")
+    refs = seen["refs"]
+    assert isinstance(refs, list) and refs and isinstance(refs[0], dict)
+    assert refs[0].get("url") == src_url
+    assert "拆成 3 个" in seen["prompt"]
+    result = task["result"]
+    assert result["engine"] == "nb3"
+    assert result["canvas"] == {"width": 128, "height": 96}
+    assert len(result["layers"]) == 2
+    assert all(l["url"].startswith("/output/") for l in result["layers"])
+    # 要 3 层只回 2 层 → 必须给用户留一句说明，不能静默少层
+    assert any("upstream" in n or "返回" in n for n in result["notes"])
+
+
+def test_run_task_drops_original_copy_layer():
+    """模型把整张原图又当一层交回来时必须丢掉，否则画板上等于盖了张原图。"""
+    from PIL import Image
+
+    out = os.path.join(ROOT, "output")
+    src_path = os.path.join(out, "_nb3_test_dup_src.png")
+    Image.new("RGB", (64, 64), (10, 120, 60)).save(src_path)
+    dup_path = os.path.join(out, "_nb3_test_dup.png")
+    Image.new("RGBA", (64, 64), (10, 120, 60, 255)).save(dup_path)
+
+    async def fake_generate(prompt, size, quality, model, reference_images=None,
+                            provider_id="comfly", **kwargs):
+        return None, {"data": {"result": {"images": ["/output/_nb3_test_dup.png"]}}}
+
+    main.generate_ai_image = fake_generate
+    main.CANVAS_TASKS["nb3-dup"] = {"status": "queued"}
+    try:
+        req = main.SplitLayersRequest(image_url="/output/_nb3_test_dup_src.png", engine="nb3",
+                                      layer_count=2, provider_id="grsai")
+        asyncio.run(main.run_nb3_split_task("nb3-dup", req))
+        task = main.CANVAS_TASKS["nb3-dup"]
+    finally:
+        if "generate_ai_image_real" in globals():
+            main.generate_ai_image = globals()["generate_ai_image_real"]
+        main.CANVAS_TASKS.pop("nb3-dup", None)
+
+    # 唯一一层就是原图副本 → 没有可用层，必须报错而不是交给前端一张原图
+    assert task["status"] == "failed"
+    assert "无法使用" in str(task.get("error")) or "可用" in str(task.get("error"))
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

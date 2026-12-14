@@ -29946,18 +29946,28 @@ async def run_nb3_split_task(task_id: str, payload: SplitLayersRequest):
 
         phase = "generate"
         progress("generate", 0, count, f"正在一次性生成 {count} 层（上游按层数返回多图）…")
+        # 🚨 reference_images 必须是 [{"url":...}]：generate_ai_image 里是 ref.get("url")，
+        #    直接传字符串就是 "…卡在 生成图层 / 'str' object has no attribute 'get'"。
+        source_url = payload.image_url
+        _parsed = urllib.parse.urlsplit(source_url)
+        if _parsed.scheme in {"http", "https"} and _parsed.hostname in {"127.0.0.1", "localhost", "0.0.0.0"}:
+            source_url = _parsed.path or source_url   # 上游取不到本机地址，交给本地转 data URL
         _, raw = await generate_ai_image(
             nb3_split_prompt(count), "",
-            quality="", model=model,
-            reference_images=[payload.image_url],
+            quality="high", model=model,
+            reference_images=[{"url": source_url, "name": "layer_source.png", "kind": "image"}],
             provider_id=provider_id,
             aspect_ratio=aspect, resolution=resolution,
         )
         progress("download", 1, count, "正在下载并规整图层…")
-        try:
-            found = extract_images(raw)
-        except HTTPException:
-            found = []
+        # 多图层上游回的是 {"data":{"result":{"images":[…]}}}，extract_images 只认 {type,value}，
+        # 所以先用递归收集，收集不到再退回 extract_images。
+        found = nano_banana_3_collect_image_urls(raw)
+        if not found:
+            try:
+                found = extract_images(raw)
+            except HTTPException:
+                found = []
         if not found:
             raise HTTPException(status_code=502, detail="上游没有返回可用图片，请重试或换通道")
 
@@ -29967,6 +29977,10 @@ async def run_nb3_split_task(task_id: str, payload: SplitLayersRequest):
         with Image.open(src_path) as src_img:
             src_thumb = src_img.convert("RGB").resize((64, 64), Image.LANCZOS)
         for index, item in enumerate(found):
+            # 递归收上来的是纯 url 字符串，extract_images 收上来的是 {type,value}；
+            # save_ai_image_to_output 只吃后者，这里统一形状。
+            if isinstance(item, str):
+                item = {"type": "url", "value": item}
             try:
                 url = await save_ai_image_to_output(item, prefix="split_layer_")
             except Exception as exc:
@@ -29988,7 +30002,9 @@ async def run_nb3_split_task(task_id: str, payload: SplitLayersRequest):
             if index > 0 and alpha_box is None:
                 notes.append(f"第 {index + 1} 层是全透明的空层（上游没画出内容）")
                 continue
-            if index > 0 and plate.getchannel("A").getextrema()[0] == 255:
+            # 对所有层都查，不只前景层：背景层如果和参考图逐像素相同，那就是「模型又把原图交回来」，
+            # 叠到画板上等于盖了一张原图 —— 老板要的结果里明确不含这一层。
+            if plate.getchannel("A").getextrema()[0] == 255:
                 # 全不透明 + 和原图几乎一样 = 原图复制，直接丢掉，否则画板上等于盖了一张原图
                 diff = ImageChops.difference(
                     plate.convert("RGB").resize((64, 64), Image.LANCZOS), src_thumb)
