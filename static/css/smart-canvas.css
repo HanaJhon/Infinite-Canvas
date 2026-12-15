@@ -3383,8 +3383,8 @@ body.smart-node-resize .split-card-resize { opacity: 1; }
 .split-smart-node:not(.split-node-done) .split-node-frame { outline:1.5px dashed rgba(148,163,184,.55); outline-offset:-1.5px; }
 .split-smart-node.split-node-done .split-node-frame { outline:1.5px solid rgba(37,99,235,.55); outline-offset:-1.5px; }
 .split-smart-node:not(.split-node-done) .split-node-source { filter:saturate(.82); opacity:.92; }
-.split-node-state-badge { position:absolute; left:10px; top:10px; z-index:6; display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 8px; border-radius:999px; font-size:10px; font-weight:800; line-height:1; pointer-events:none; box-shadow:0 4px 12px rgba(15,23,42,.14); }
-.split-smart-node .split-node-state-badge { left:42px; top:12px; }
+.split-node-state-badge { position:absolute; left:42px; top:12px; z-index:6; display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 8px; border-radius:999px; font-size:10px; font-weight:800; line-height:1; pointer-events:none; box-shadow:0 4px 12px rgba(15,23,42,.14); opacity:0; transition:opacity .14s ease; }
+.split-smart-node:hover .split-node-state-badge, .split-smart-node.selected .split-node-state-badge { opacity:1; }
 .split-node-state-badge i, .split-node-state-badge svg { width:11px; height:11px; }
 .split-node-state-badge.pending { background:rgba(255,255,255,.94); border:1px solid var(--line); color:var(--muted); }
 .split-node-state-badge.done { background:#2563eb; border:1px solid #2563eb; color:#fff; }

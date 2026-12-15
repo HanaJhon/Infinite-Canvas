@@ -1944,7 +1944,7 @@ function isSmart3DNode(node){
     return Boolean(node && node.type === 'smart-3d');
 }
 function isSmartRunnableNode(node){
-    return Boolean(isSmartImageNode(node) || isSmartGroupNode(node) || node?.type === 'smart-minimax' || isSmart3DNode(node) || isHy3dNode(node));
+    return Boolean(isSmartImageNode(node) || isSmartGroupNode(node) || node?.type === 'smart-minimax' || isSmart3DNode(node) || isHy3dNode(node) || node?.type === 'smart-split');
 }
 function isHistoryGroupNode(node){
     return Boolean(isSmartImageNode(node) && (node.isHistoryGroup || node.historyFor));
@@ -15416,57 +15416,18 @@ async function runSplitNodeToolbarAction(node, action){
     }
 }
 
-// 选中某一层时贴着画板显示的「单层提示词 + 编辑」
-function splitNodeLayerUiHtml(node){
-    const selId = splitNodeSelection.get(node.id) || '';
-    const layer = (node.splitResult?.layers || []).find(l => l.id === selId);
-    if(!layer) return '';
-    const name = layer.name || tr('smart.splitLayersLayer');
-    return `<div class="split-layer-ui" data-split-layer-ui>
-        <div class="split-layer-thumbs">
-            <div class="split-layer-thumb" title="${escapeHtml(name)}">
-                ${layer.url ? `<img src="${escapeAttr(layer.url)}" alt="" draggable="false">` : ''}
-                <span class="split-layer-thumb-label">图1</span>
-            </div>
-            <span class="split-layer-name">${escapeHtml(name)}</span>
-        </div>
-        <div class="split-layer-prompt">
-            <textarea class="split-layer-prompt-input" data-split-layer-prompt placeholder="${escapeHtml(tr('smart.splitLayerPromptPh'))}"></textarea>
-            <div class="split-layer-prompt-tools">
-                <button type="button" class="split-layer-tool" data-split-layer-act="edit" title="${escapeHtml(tr('smart.splitLayerEdit'))}"><i data-lucide="pencil"></i></button>
-                <button type="button" class="split-layer-tool" data-split-layer-act="download" title="${escapeHtml(tr('smart.splitLayersDownload'))}"><i data-lucide="download"></i></button>
-            </div>
-        </div>
-        <div class="split-layer-actions">
-            <button type="button" class="split-layer-run" data-split-layer-act="run"><i data-lucide="sparkles"></i><span>${escapeHtml(tr('smart.splitLayerRun'))}</span></button>
-        </div>
-    </div>`;
-}
-
+// 选中层变化 → 让画布现成的 composer（图2那个）接管：参考图换成该层，提示词按层隔离。
+// 不再造第二套输入栏 —— 一套输入栏、一套参数、一套运行按钮，少一处漂移。
 function splitNodeSyncLayerUi(node, el){
-    const stage = el?.querySelector('.split-node-stage.is-done');
-    if(!stage) return;
-    let ui = stage.querySelector('.split-layer-ui');
     const selId = splitNodeSelection.get(node.id) || '';
-    const layer = (node.splitResult?.layers || []).find(l => l.id === selId);
-    if(!layer){ ui?.remove(); return; }
-    if(!ui){
-        const wrap = document.createElement('div');
-        wrap.innerHTML = splitNodeLayerUiHtml(node);
-        ui = wrap.firstElementChild;
-        ui.dataset.layerId = selId;
-        stage.appendChild(ui);
-        bindSplitLayerUi(ui, node, el);
-        refreshIcons();
-    }else if(ui.dataset.layerId !== selId){
-        ui.dataset.layerId = selId;
-        const input = ui.querySelector('[data-split-layer-prompt]');
-        if(input) input.value = '';
+    if(node._splitComposerLayer === selId) return;
+    const previousId = node._splitComposerLayer;
+    node._splitComposerLayer = selId;
+    if(previousId && previousId !== selId && promptInput){
+        node.splitLayerDrafts = node.splitLayerDrafts || {};
+        node.splitLayerDrafts[previousId] = promptPlainText();
     }
-    const nameEl = ui.querySelector('.split-layer-name');
-    if(nameEl) nameEl.textContent = layer.name || tr('smart.splitLayersLayer');
-    const thumbImg = ui.querySelector('.split-layer-thumb img');
-    if(thumbImg && layer.url && thumbImg.getAttribute('src') !== layer.url) thumbImg.src = layer.url;
+    // updateComposer() 会在 splitLayerChanged 时 loadPromptDraft 并刷新参考图，这里不重复做
 }
 
 function splitNodeBarHtml(node){
@@ -15515,7 +15476,6 @@ function splitNodeBodyHtml(node){
         return `<div class="split-node-stage is-done">
             <div class="split-node-frame">${splitNodeBoardHtml(node)}</div>
             ${splitNodeStateBadgeHtml(node)}
-            ${splitNodeLayerUiHtml(node)}
         </div>`;
     }
     const src = splitNodeInputImage(node);
@@ -15858,53 +15818,6 @@ function splitNodeOnDragEnd(){
     scheduleSave();
 }
 
-function bindSplitLayerUi(ui, node, el){
-    if(!ui || ui.__splitLayerBound) return;
-    ui.__splitLayerBound = true;
-    const currentLayer = () => {
-        const selId = splitNodeSelection.get(node.id) || '';
-        return (node.splitResult?.layers || []).find(l => l.id === selId) || null;
-    };
-    ui.addEventListener('pointerdown', event => event.stopPropagation());
-    ui.addEventListener('keydown', event => {
-        if(event.key !== 'Enter') return;
-        if(!event.target.closest?.('[data-split-layer-prompt]')) return;
-        if(event.shiftKey) return;
-        event.preventDefault();
-        event.stopPropagation();
-        ui.querySelector('[data-split-layer-act="run"]')?.click();
-    });
-    ui.addEventListener('click', event => {
-        const btn = event.target.closest?.('[data-split-layer-act]');
-        if(!btn) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const layer = currentLayer();
-        if(!layer) return;
-        const act = btn.dataset.splitLayerAct;
-        if(act === 'run'){
-            const input = ui.querySelector('[data-split-layer-prompt]');
-            const prompt = String(input?.value || '').trim();
-            if(!prompt) return toast(tr('smart.splitLayersPromptEmpty'));
-            btn.disabled = true;
-            splitNodeLayerGenerate(node, layer, prompt).finally(() => { btn.disabled = false; });
-            return;
-        }
-        if(act === 'download'){
-            const a = document.createElement('a');
-            a.href = layer.url;
-            a.download = (layer.name || 'layer') + '.png';
-            a.target = '_blank';
-            a.click();
-            return;
-        }
-        if(act === 'edit'){
-            splitNodeExpandLayers(node).catch(() => {});
-            return;
-        }
-    });
-}
-
 function splitNodeBindBoard(boardEl, node){
     if(!boardEl || boardEl.__splitBound) return;
     boardEl.__splitBound = true;
@@ -15932,6 +15845,7 @@ function splitNodeBindBoard(boardEl, node){
                 splitNodeSelection.set(node.id, '');
                 boardEl.querySelectorAll('.split-node-layer.sel').forEach(x => x.classList.remove('sel'));
                 splitNodeSyncLayerUi(node, boardEl.closest('.image-node'));
+                if(isNodeSelected(node.id)) updateComposer();
             }
             return;
         }
@@ -15943,6 +15857,7 @@ function splitNodeBindBoard(boardEl, node){
             boardEl.querySelectorAll('.split-node-layer.sel').forEach(x => x.classList.remove('sel'));
             boardEl.querySelector(`.split-node-layer[data-split-layer-id="${CSS.escape(layer.id)}"]`)?.classList.add('sel');
             splitNodeSyncLayerUi(node, boardEl.closest('.image-node'));
+            if(isNodeSelected(node.id)) updateComposer();
         }
         event.preventDefault();
         event.stopPropagation();
@@ -22550,6 +22465,14 @@ function savePromptDraftForCurrent(){
         delete promptInput.dataset.preserveDraftOnce;
         return;
     }
+    // 拆分节点选中层时，草稿按层隔离，别把「这一层怎么改」写进节点公共草稿
+    if(subject.type === 'smart-split'){
+        const selId = splitNodeSelection.get(subject.id) || '';
+        if(selId){
+            subject.splitLayerDrafts = subject.splitLayerDrafts || {};
+            subject.splitLayerDrafts[selId] = promptInput.innerHTML;
+        }
+    }
     subject.promptDraftHtml = promptInput.innerHTML;
     subject.promptDraftText = promptPlainText();
     subject.runSettings = cloneSmartSettings(settings);
@@ -22566,6 +22489,17 @@ function setPromptDraftForNode(node, text){
     }
 }
 function loadPromptDraft(subject){
+    // 拆分节点选中层时，载入该层自己的提示词草稿
+    if(subject?.type === 'smart-split'){
+        const selId = splitNodeSelection.get(subject.id) || '';
+        const draft = selId && (subject.splitLayerDrafts || {})[selId];
+        if(draft){
+            promptInput.innerHTML = draft;
+            return;
+        }
+        setPromptText('');
+        return;
+    }
     if(subject?.promptDraftHtml){
         const hasToken = String(subject.promptDraftHtml || '').includes('mention-image-token');
         promptInput.innerHTML = hasToken
@@ -22748,15 +22682,18 @@ function updateComposer(){
     const subject = node;
     const composerKey = `${node.id}:node`;
     const switchedNode = lastComposerNodeId !== composerKey;
+    // 拆分节点切换选中层也要重载该层草稿（composerKey 不变，但输入内容按层隔离）
+    const splitLayerChanged = node.type === 'smart-split' && node._splitComposerLayer !== (splitNodeSelection.get(node.id) || '');
     if(switchedNode) savePromptDraftForCurrent();
     lastComposerNodeId = composerKey;
     activeComposerSubject = subject;
     renderComposerStyle(subject);
     if(switchedNode && composerStylePanel) composerStylePanel.style.display = 'none';
     const hasPromptInput = promptInputNodesFor(node).length > 0;
-    if(switchedNode){
+    if(switchedNode || splitLayerChanged){
         settings = smartSettingsForNode(subject);
         loadPromptDraft(subject);
+        node._splitComposerLayer = splitNodeSelection.get(node.id) || '';
     }
     setPromptInputLocked(false);
     syncCascadeRunButton(node);
@@ -24082,6 +24019,12 @@ function toggleInputRefBlocked(node, img){
 }
 function defaultReferenceImagesFor(node, consume=false, ctx=smartLoopContext){
     if(!node) return [];
+    // 拆分节点：选中某层后，composer 的参考图就是这一层（沿用上传节点的输入栏，但素材换成层）
+    if(node.type === 'smart-split'){
+        const selId = splitNodeSelection.get(node.id) || '';
+        const layer = (node.splitResult?.layers || []).find(l => l.id === selId);
+        if(layer?.url) return uniqueReferenceImages([{url:layer.url, name:layer.name || tr('smart.splitLayersLayer'), kind:'image'}]);
+    }
     const self = selfReferenceImagesForNode(node, consume, ctx).filter(img => img?.url);
     const upstream = (smartImageUsesWorkflowInput(node, ctx) ? workflowInputImagesFor(node, consume, ctx) : inputImagesFor(node, consume, ctx))
         .filter(img => img?.url);
@@ -29333,7 +29276,22 @@ if(promptResize){
         };
     });
 }
-runBtn.onclick = runGeneration;
+// 拆分节点选中图层时，运行按钮直接把 composer 的输入当作「这一层怎么改」执行图生图，
+// 结果按原位置/角度/层级替换该层；没选层就退回普通生图（未拆分时也能先出一张图）。
+runBtn.onclick = (...args) => {
+    const node = selectedNode();
+    if(node?.type === 'smart-split'){
+        const layerId = splitNodeSelection.get(node.id) || '';
+        const layer = (node.splitResult?.layers || []).find(l => l.id === layerId);
+        if(layer){
+            const prompt = promptPlainText().trim();
+            if(!prompt){ toast(tr('smart.splitLayersPromptEmpty')); return; }
+            splitNodeLayerGenerate(node, layer, prompt);
+            return;
+        }
+    }
+    return runGeneration(...args);
+};
 if(nb3SplitBtn){
     nb3SplitBtn.onclick = e => {
         e.stopPropagation();

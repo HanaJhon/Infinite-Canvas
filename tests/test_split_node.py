@@ -134,8 +134,17 @@ def main():
     require(".split-smart-node .split-node-bar.is-done" in css, "完成态胶囊没去掉外框")
     require("${done ? '' : `<button class=\"split-node-step\"" in js, "完成态胶囊仍显示层数步进")
     require(".split-card-tools { position:absolute; right:10px; top:10px;" in css, "撤销/恢复/删除没挪到右上角")
-    require('<textarea class="split-layer-prompt-input"' in js, "单层提示词栏没改上传节点式 textarea")
-    require(".split-layer-ui {" in css and "border-radius:18px" in css, "单层提示词栏没沿用 composer 卡片样式")
+    # 2026-12-15 追加：底部输入栏不再自建，直接复用画布现成的 composer（图2）
+    require("node.type === 'smart-split'" in js and "|| node?.type === 'smart-split'" in js,
+            "smart-split 没纳入 isSmartRunnableNode，composer 打不开")
+    require("node.type === 'smart-split'){" in js and "splitNodeLayerGenerate(node, layer, prompt)" in js,
+            "运行按钮没接拆分层的图生图替换")
+    require("subject.type === 'smart-split'){" in js and "splitLayerDrafts" in js,
+            "composer 草稿没按拆分层隔离")
+    require("node.type === 'smart-split'){\n        const selId" in js, "composer 参考图没绑定选中层")
+    require(".split-node-state-badge" in css and "opacity:0" in css
+            and ".split-smart-node:hover .split-node-state-badge" in css,
+            "状态徽标没有默认隐藏、悬停/选中才显示")
     for key in ["splitNodeDoneStatus", "splitNodePendingStatus"]:
         require('"smart.%s": { zh: ' % key in i18n, "缺 i18n 键 smart.%s" % key)
 
