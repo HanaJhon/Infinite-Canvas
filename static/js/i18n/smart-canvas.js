@@ -301,6 +301,8 @@
         "smart.splitNodeNeedInput": { zh: "先连一个带图片的节点", en: "Link a node that has an image" },
         "smart.splitNodeNeedInputSub": { zh: "把上传了图片的节点连到左侧输入点，按钮才会可用", en: "Connect an image node to the left input port to enable this button" },
         "smart.splitNodeDoneHint": { zh: "双击展开图层", en: "Double-click for layers" },
+        "smart.splitNodeDoneStatus": { zh: "已拆分 · {count} 层", en: "Split · {count} layers" },
+        "smart.splitNodePendingStatus": { zh: "待拆分", en: "Not split" },
 
         "smart.splitLayersRerun": { zh: "重新拆分", en: "Re-split" },
         "smart.splitLayersCountOption": { zh: "{n} 层", en: "{n} layers" },

@@ -3373,13 +3373,26 @@ body.smart-node-resize .split-card-resize { opacity: 1; }
 .split-smart-node .split-node-stage.is-done { position:relative; height:100%; overflow:visible; }
 /* 提示词栏在卡片外侧，不能被舞台裁掉；图片圆角仍由 .split-node-frame 的 overflow:hidden 保证 */
 .split-smart-node .split-node-frame { position:absolute; inset:0; border-radius:14px; overflow:hidden; box-shadow:0 12px 30px var(--shadow); background:var(--soft); }
-.split-smart-node .split-node-bar { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); justify-content:center; background:rgba(255,255,255,.94); border:1px solid var(--line); border-radius:999px; padding:5px 7px; box-shadow:0 10px 24px rgba(15,23,42,.16); backdrop-filter:blur(10px); z-index:7; opacity:0; pointer-events:none; transition:opacity .14s ease; }
+.split-smart-node .split-node-bar { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); margin:0; justify-content:center; background:rgba(255,255,255,.94); border:1px solid var(--line); border-radius:999px; padding:5px 7px; box-shadow:0 10px 24px rgba(15,23,42,.16); backdrop-filter:blur(10px); z-index:7; opacity:0; pointer-events:none; transition:opacity .14s ease; }
 .theme-dark .split-smart-node .split-node-bar { background:rgba(15,23,42,.9); }
 .split-smart-node:hover .split-node-bar, .split-smart-node.selected .split-node-bar, .split-smart-node.split-node-busy .split-node-bar { opacity:1; pointer-events:auto; }
+/* 拆分完成后：去掉胶囊外框，只留居中的「图层展开」按钮 */
+.split-smart-node .split-node-bar.is-done { background:transparent; border:0; padding:0; box-shadow:none; backdrop-filter:none; }
+.split-smart-node .split-node-bar.is-done .split-node-run { height:32px; padding:0 22px; border-radius:999px; font-size:12.5px; box-shadow:0 10px 24px rgba(37,99,235,.32); }
+/* 拆分前/后区分：未拆分用虚线条 + 灰调；已拆分用蓝色实线 + 成功状态徽标 */
+.split-smart-node:not(.split-node-done) .split-node-frame { outline:1.5px dashed rgba(148,163,184,.55); outline-offset:-1.5px; }
+.split-smart-node.split-node-done .split-node-frame { outline:1.5px solid rgba(37,99,235,.55); outline-offset:-1.5px; }
+.split-smart-node:not(.split-node-done) .split-node-source { filter:saturate(.82); opacity:.92; }
+.split-node-state-badge { position:absolute; left:10px; top:10px; z-index:6; display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 8px; border-radius:999px; font-size:10px; font-weight:800; line-height:1; pointer-events:none; box-shadow:0 4px 12px rgba(15,23,42,.14); }
+.split-smart-node .split-node-state-badge { left:42px; top:12px; }
+.split-node-state-badge i, .split-node-state-badge svg { width:11px; height:11px; }
+.split-node-state-badge.pending { background:rgba(255,255,255,.94); border:1px solid var(--line); color:var(--muted); }
+.split-node-state-badge.done { background:#2563eb; border:1px solid #2563eb; color:#fff; }
+.theme-dark .split-node-state-badge.pending { background:rgba(15,23,42,.86); border-color:rgba(148,163,184,.3); color:#cbd5e1; }
 .split-card-chrome { position:absolute; inset:0; pointer-events:none; z-index:9; }
 .split-card-move { position:absolute; left:10px; top:10px; width:26px; height:26px; border-radius:8px; display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,.9); border:1px solid var(--line); color:var(--muted); cursor:move; opacity:0; pointer-events:auto; transition:opacity .14s ease; box-shadow:0 4px 12px rgba(15,23,42,.14); }
 .split-card-move i, .split-card-move svg { width:14px; height:14px; }
-.split-card-tools { position:absolute; right:10px; bottom:10px; display:flex; gap:4px; opacity:0; pointer-events:none; transition:opacity .14s ease; }
+.split-card-tools { position:absolute; right:10px; top:10px; display:flex; gap:4px; opacity:0; pointer-events:none; transition:opacity .14s ease; }
 .split-card-tool { width:26px; height:26px; border-radius:8px; display:flex; align-items:center; justify-content:center; background:rgba(255,255,255,.9); border:1px solid var(--line); color:var(--muted); cursor:pointer; box-shadow:0 4px 12px rgba(15,23,42,.14); }
 .split-card-tool i, .split-card-tool svg { width:14px; height:14px; }
 .split-card-tool:hover { color:var(--text); border-color:var(--strong); }
@@ -3387,16 +3400,28 @@ body.smart-node-resize .split-card-resize { opacity: 1; }
 .split-smart-node:hover .split-card-move, .split-smart-node:hover .split-card-tools,
 .split-smart-node.selected .split-card-move, .split-smart-node.selected .split-card-tools { opacity:1; pointer-events:auto; }
 .theme-dark .split-card-move, .theme-dark .split-card-tool { background:rgba(15,23,42,.86); }
-.split-layer-ui { position:absolute; left:50%; top:calc(100% + 10px); bottom:auto; transform:translateX(-50%); width:min(360px, 92vw); background:rgba(255,255,255,.96); border:1px solid var(--line); border-radius:12px; box-shadow:0 12px 30px rgba(15,23,42,.18); padding:7px; display:flex; flex-direction:column; gap:6px; z-index:8; cursor:default; }
-.theme-dark .split-layer-ui { background:rgba(15,23,42,.92); }
-.split-layer-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-.split-layer-name { font-size:10.5px; font-weight:800; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.split-layer-tools { display:flex; gap:4px; }
-.split-layer-tool { width:22px; height:22px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--faint); display:flex; align-items:center; justify-content:center; cursor:pointer; }
-.split-layer-tool i, .split-layer-tool svg { width:12px; height:12px; }
-.split-layer-tool:hover { color:var(--text); border-color:var(--strong); }
-.split-layer-prompt { display:flex; gap:6px; }
-.split-layer-prompt-input { flex:1 1 auto; min-width:0; height:28px; border-radius:8px; border:1px solid rgba(148,163,184,.42); background:var(--soft); color:var(--text); font-size:11px; padding:0 8px; outline:none; }
-.split-layer-prompt-input:focus { border-color:var(--strong); background:var(--card); }
-.split-layer-run { flex:0 0 auto; height:28px; padding:0 10px; border-radius:8px; background:var(--strong); color:var(--strong-text); font-size:11px; font-weight:800; cursor:pointer; white-space:nowrap; }
+/* 单层提示词栏：沿用上传节点 composer 的卡片式样式（图2） */
+.split-layer-ui { position:absolute; left:50%; top:calc(100% + 10px); bottom:auto; transform:translateX(-50%); width:min(400px, 92vw); background:var(--panel); border:1px solid var(--line); border-radius:18px; box-shadow:0 20px 56px var(--shadow); padding:10px; display:flex; flex-direction:column; gap:8px; z-index:8; cursor:default; backdrop-filter:blur(20px); }
+.theme-dark .split-layer-ui { background:var(--panel); }
+.split-layer-thumbs { display:flex; align-items:center; gap:8px; min-width:0; }
+.split-layer-thumb { position:relative; width:42px; height:42px; flex:0 0 auto; border-radius:9px; overflow:visible; border:1px solid var(--line); background:var(--soft); }
+.split-layer-thumb img { width:100%; height:100%; object-fit:contain; border-radius:inherit; display:block; pointer-events:none; }
+.split-layer-thumb-label { position:absolute; left:0; top:0; z-index:4; height:14px; padding:0 4px; border-radius:999px; display:inline-flex; align-items:center; justify-content:center; background:rgba(15,23,42,.84); color:#fff; border:1px solid rgba(255,255,255,.52); font-size:7.5px; line-height:1; font-weight:900; white-space:nowrap; pointer-events:none; transform:translate(-28%, -30%); }
+.theme-dark .split-layer-thumb-label { background:rgba(2,6,23,.82); border-color:rgba(226,232,240,.28); color:#f8fafc; }
+.split-layer-name { font-size:11px; font-weight:800; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.split-layer-prompt { position:relative; }
+.split-layer-prompt-input { display:block; width:100%; box-sizing:border-box; height:84px; min-height:60px; max-height:200px; resize:none; border:1px solid var(--line); border-radius:13px; outline:none; padding:10px 12px 34px 12px; background:var(--card); color:var(--text); font-size:11.5px; font-weight:400; line-height:1.5; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-family:inherit; }
+.split-layer-prompt-input:focus { border-color:var(--strong); box-shadow:0 0 0 3px rgba(15,23,42,.06); }
+.theme-dark .split-layer-prompt-input:focus { box-shadow:0 0 0 3px rgba(248,250,252,.08); }
+.split-layer-prompt-tools { position:absolute; right:8px; bottom:8px; display:flex; align-items:center; gap:5px; z-index:4; }
+.split-layer-tool { width:28px; height:28px; border-radius:9px; border:1px solid var(--line); background:var(--soft); color:var(--muted); display:flex; align-items:center; justify-content:center; cursor:pointer; box-shadow:0 4px 10px rgba(15,23,42,.04); }
+.split-layer-tool i, .split-layer-tool svg { width:14px; height:14px; }
+.split-layer-tool:hover { color:var(--text); border-color:var(--text); background:var(--card); }
+.split-layer-actions { display:flex; justify-content:flex-end; }
+.split-layer-run { flex:0 0 auto; height:32px; padding:0 16px; border-radius:999px; border:0; background:var(--strong); color:var(--strong-text); font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; gap:5px; }
+.split-layer-run i, .split-layer-run svg { width:13px; height:13px; }
+.split-layer-run:hover:not(:disabled) { transform:translateY(-1px); box-shadow:0 6px 14px rgba(15,23,42,.18); }
 .split-layer-run:disabled { opacity:.5; cursor:wait; }
+/* 拆分节点顶部功能区（图3 同款）：选中时浮在卡片上方 */
+.split-smart-node .split-node-toolbar { top:-40px; }
+.split-smart-node .split-node-toolbar button { font-size:10px; }

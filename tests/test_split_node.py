@@ -119,6 +119,26 @@ def main():
                 "splitNodeExpanded", "toastRedone"]:
         require('"smart.%s": { zh: ' % key in i18n, "缺 i18n 键 smart.%s" % key)
 
+    # 9) 2026-12-15：右上角三件套 / 拆分前后区分 / 完成态只留居中「图层展开」/ 上传节点式提示词栏 / 顶部功能区
+    require("function splitNodeToolbarHtml(" in js, "缺顶部功能区（图3）")
+    require('data-split-node-toolbar="1"' in js, "顶部功能区缺标识")
+    require("${isSplit ? splitNodeToolbarHtml(node) : smartNodeToolbarHtml(node)}" in js, "节点根元素没挂拆分节点功能区")
+    require("function runSplitNodeToolbarAction(" in js, "缺拆分节点功能区动作分发")
+    require("if(node.type === 'smart-split'){" in js, "runSmartNodeToolbarAction 没接拆分节点")
+    require("function splitNodeCompositeCanvas(" in js, "缺拆分合成 canvas（预览/下载/发送用）")
+    require("function splitNodeStateBadgeHtml(" in js, "缺拆分前/后状态徽标")
+    require("split-node-state-badge" in js and ".split-node-state-badge" in css, "缺状态徽标样式")
+    require("split-node-done" in js and ".split-smart-node.split-node-done" in css, "缺拆分完成态区分类")
+    require("split-node-pending" in js and ".split-smart-node:not(.split-node-done)" in css, "缺拆分未完成态区分类")
+    require("split-node-bar${done ? ' is-done' : ''}" in js, "完成态胶囊没加 is-done")
+    require(".split-smart-node .split-node-bar.is-done" in css, "完成态胶囊没去掉外框")
+    require("${done ? '' : `<button class=\"split-node-step\"" in js, "完成态胶囊仍显示层数步进")
+    require(".split-card-tools { position:absolute; right:10px; top:10px;" in css, "撤销/恢复/删除没挪到右上角")
+    require('<textarea class="split-layer-prompt-input"' in js, "单层提示词栏没改上传节点式 textarea")
+    require(".split-layer-ui {" in css and "border-radius:18px" in css, "单层提示词栏没沿用 composer 卡片样式")
+    for key in ["splitNodeDoneStatus", "splitNodePendingStatus"]:
+        require('"smart.%s": { zh: ' % key in i18n, "缺 i18n 键 smart.%s" % key)
+
     print("OK split-node-spec")
 
 
