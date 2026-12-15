@@ -15409,7 +15409,10 @@ function splitNodeBoardHtml(node){
             const full = !b.x && !b.y && Math.abs(b.w - cw) < 0.5 && Math.abs(b.h - ch) < 0.5;
             const imgStyle = full ? ''
                 : ` style="position:absolute;left:${-b.x}px;top:${-b.y}px;width:${cw}px;height:${ch}px"`;
-            inner = `<img src="${escapeAttr(layer.url)}" alt="" draggable="false"${imgStyle}>`;
+            const edgeGeom = ` style="position:absolute;left:${-b.x}px;top:${-b.y}px;width:${cw}px;height:${ch}px"`;
+            const edgeMask = `-webkit-mask-image:url('${escapeAttr(layer.url)}');mask-image:url('${escapeAttr(layer.url)}')`;
+            inner = `<span class="split-node-edge-glow"${edgeGeom}><span class="split-node-edge" style="${edgeMask}"></span></span>`
+                + `<img src="${escapeAttr(layer.url)}" alt="" draggable="false"${imgStyle}>`;
         }
         const handles = SPLIT_LAYERS_HANDLES.map(h =>
             `<i class="split-node-handle ${h}" data-split-handle="${h}"></i>`).join('')

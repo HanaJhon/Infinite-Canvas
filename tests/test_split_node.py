@@ -104,6 +104,16 @@ def main():
     require(".split-smart-node .node-head, .split-smart-node .node-hint { display: none !important; }" in css,
             "卡片仍有 head/hint 上下栏")
     require("background: transparent;" in css and ".image-node.split-smart-node" in css, "卡片仍有白底")
+    # 选中图层：图片内容轮廓描边 + 循环滚动光效（2026-12-15 老板要求，替代矩形变换框）
+    require("split-node-edge-glow" in js, "图层没渲染轮廓光晕容器")
+    require('class="split-node-edge"' in js, "图层没渲染轮廓描边")
+    require("-webkit-mask-image:url(" in js and "mask-image:url(" in js, "轮廓描边没用图层 alpha 当剪影")
+    require(".split-node-layer.sel { outline: none; }" in css, "选中图层仍有矩形 outline")
+    require(".split-node-layer.text.sel { outline:" in css, "文字图层丢了选中框")
+    require("@keyframes split-node-edge-run" in css, "轮廓光效没有循环动画")
+    require("animation: split-node-edge-run" in css, "轮廓描边没挂上动画")
+    require(".split-node-layer.sel .split-node-edge-glow { opacity: 1; }" in css, "只有选中图层才该亮起轮廓")
+    require("mask-size: 100% 100%;" in css, "轮廓剪影没跟图层对齐")
     for key in ["splitNodeExpand", "splitNodeMove", "splitNodeUndo", "splitNodeRedo",
                 "splitLayerPromptPh", "splitLayerRun", "splitLayerEdit", "splitLayerGenerating",
                 "splitNodeExpanded", "toastRedone"]:
