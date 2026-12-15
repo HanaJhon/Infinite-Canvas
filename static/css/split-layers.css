@@ -104,6 +104,7 @@
     gap: 8px;
     flex: 0 0 auto;
 }
+.sl-head-controls [hidden] { display: none !important; }
 
 .sl-stepper {
     display: flex;
@@ -471,15 +472,21 @@ body.studio-theme-dark .split-layers-stage {
 /* 工具条：左边是当前选中层，右边是编辑控件 + 精细编辑入口 */
 .sl-stage-bar {
     flex: 0 0 auto;
-    height: 34px;
+    min-height: 34px;
+    height: auto;
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    row-gap: 4px;
     gap: 10px;
-    padding: 0 10px;
+    padding: 4px 10px;
     background: #f1f3f6;
     border-bottom: 1px solid rgba(15, 23, 42, .08);
     color: #475569;
     font-size: 11px;
+    /* 参数弹层要能盖住下方画板，且不能被后面的兄弟节点压住 */
+    position: relative;
+    z-index: 60;
 }
 
 html.studio-theme-dark .sl-stage-bar,
@@ -1188,3 +1195,70 @@ body.studio-theme-dark .sl-select {
 .theme-dark .sl-download { color: #94a3b8; }
 .theme-dark .sl-download:hover { background: rgba(148, 163, 184, .16); color: #e2e8f0; }
 .theme-dark .sl-prep-engine { color: #cbd5e1; background: rgba(96, 165, 250, .14); }
+
+/* ---------- 2026-12-15 工作台模型参数条：复用画布 #dynamicParams，挂到标题下方「适应窗口」右侧 ---------- */
+.sl-wb-params-mount {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+.sl-wb-params-mount:empty { display: none; }
+.sl-wb-params-mount .dynamic-params {
+    /* 同 .angle-params：这里不在 .composer 内，必须自带控制条尺寸变量 */
+    --ctrl-font:10.5px; --ctrl-icon:11px; --ctrl-height:26px; --ctrl-gap:4px; --ctrl-xpad:8px;
+    --ctrl-pop-font:10.5px; --ctrl-pop-icon:10px; --ctrl-pop-height:24px; --ctrl-pop-radius:9px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    min-width: 0;
+    overflow: visible;
+    flex: 1 1 auto;
+    white-space: nowrap;
+}
+.sl-wb-params-mount .dynamic-params > * { flex: 0 0 auto; }
+.sl-wb-params-mount .smart-pill { max-width: 150px; }
+.sl-wb-params-mount .model-control .smart-pill { max-width: 132px; }
+/* 弹层向下展开：标题栏贴着窗口顶部，向上开会溢出被 .split-layers-window 的 overflow:hidden 裁掉 */
+.sl-wb-params-mount .smart-control .smart-popover {
+    top: calc(100% + 8px);
+    bottom: auto;
+    left: 0;
+    transform: translate(0, -4px);
+    z-index: 120;
+}
+.sl-wb-params-mount .smart-control:hover .smart-popover,
+.sl-wb-params-mount .smart-control:focus-within .smart-popover,
+.sl-wb-params-mount .smart-control.pinned .smart-popover,
+.sl-wb-params-mount .smart-control.interacting .smart-popover,
+.sl-wb-params-mount .size-picker-control:hover .smart-popover,
+.sl-wb-params-mount .size-picker-control.pinned .smart-popover,
+.sl-wb-params-mount .size-picker-control.interacting .smart-popover,
+.sl-wb-params-mount .size-picker-control:focus-within .smart-popover {
+    transform: translate(0, 0);
+}
+/* 全宽悬停桥改到上方（控件与弹层之间的 8px 间隙） */
+.sl-wb-params-mount .smart-control::before {
+    top: 100%;
+    bottom: auto;
+    height: 10px;
+}
+.sl-wb-params-mount .smart-popover::after {
+    top: auto;
+    bottom: 100%;
+    height: 8px;
+}
+
+/* 图层生成中：叠层动画 + 进度，直接盖在当前图层上 */
+.sl-layer.is-generating { z-index: 6; }
+.sl-layer-gen { position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; pointer-events: none; background: rgba(15,23,42,.16); border-radius: 8px; overflow: hidden; }
+/* 保证在大画布层（4000px）上仍然按屏幕可读尺寸显示：用画板 fit 反缩放 */
+.sl-layer-gen-card { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 132px; max-width: 70%; padding: 10px 14px; border-radius: 12px; background: rgba(255,255,255,.94); color: #1e293b; box-shadow: 0 10px 30px rgba(15,23,42,.22); transform: scale(var(--sl-hs, 1)); transform-origin: center center; }
+.sl-layer-gen-spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(37,99,235,.22); border-top-color: #2563eb; animation: split-layer-gen-spin .8s linear infinite; }
+.sl-layer-gen-text { font-size: 11px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.sl-layer-gen-pct { font-size: 10.5px; font-weight: 800; color: #2563eb; font-variant-numeric: tabular-nums; }
+.sl-layer-gen-bar { width: 100%; height: 4px; border-radius: 999px; background: rgba(37,99,235,.16); overflow: hidden; }
+.sl-layer-gen-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, #60a5fa, #2563eb); transition: width .35s ease; }
+@keyframes split-layer-gen-spin { to { transform: rotate(360deg); } }

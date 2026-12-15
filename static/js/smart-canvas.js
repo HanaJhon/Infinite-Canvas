@@ -1373,6 +1373,10 @@ function splitLayersLayerForStorage(layer){
     if(!layer || typeof layer !== 'object') return layer;
     const out = {...layer};
     delete out._alpha;
+    delete out._previewUrl;
+    delete out._previewFor;
+    delete out._genBusy;
+    delete out._generating;
     return out;
 }
 function canvasForStorage(){
@@ -1380,6 +1384,7 @@ function canvasForStorage(){
     const nodes = Array.isArray(src.nodes) ? src.nodes.map(n => (n && n.splitResult && Array.isArray(n.splitResult.layers))
         ? {...n, splitResult: {...n.splitResult, layers: n.splitResult.layers.map(splitLayersLayerForStorage)}}
         : n) : src.nodes;
+    nodes.forEach(n => { if(n && '_splitLayerBusy' in n) delete n._splitLayerBusy; });
     const clean = JSON.parse(JSON.stringify({...src, nodes}));
     clean.settings = settingsForStorage(canvasDefaultSmartSettings || initialSmartSettings);
     clean.deleted_node_ids = [...deletedNodeIds];
@@ -1896,6 +1901,11 @@ function recentSmartSettingsForMode(modeKey=''){
     return saved && typeof saved === 'object' ? cloneSmartSettings(saved) : {};
 }
 function rememberRecentSmartSettings(source=settings, node=null){
+    // 拆分工作台暂借 #dynamicParams 改参数：记到工作台自己的记忆里，不污染画布 composer 的最近参数
+    if(splitLayersParamsHome){
+        splitLayersSaveWbSettings();
+        return;
+    }
     const clean = stripOutpaintDisplaySettings(settingsForStorage(source), node);
     sanitizeSmartApiSelection(clean);
     if(clean.outpaintResolutionLocked === true && clean.resolution === 'custom'){
@@ -2080,6 +2090,15 @@ function smartSettingsForNode(node){
         ...recentSettings,
         ...nodeSettings
     };
+    // 拆分节点没手动改过模型时：默认优先 nano-banana-3（一次出多层）；
+    // 用户一旦在下方 composer 换了模型，runSettings 里就有值，会按用户选择走。
+    if(node?.type === 'smart-split' && !Object.keys(nodeSettings).length){
+        const fallback = splitLayersDefaultImageSelection();
+        if(fallback.provider_id && fallback.model){
+            base.provider_id = fallback.provider_id;
+            base.model = fallback.model;
+        }
+    }
     normalizeSmartVideoModeSettings(base, true);
     return withOutpaintDisplaySettings(node, base);
 }
@@ -2096,6 +2115,8 @@ function activeComposerNode(){
     return isSmartRunnableNode(node) ? node : null;
 }
 function persistActiveSmartSettings(){
+    // 拆分工作台暂借 #dynamicParams 展示自己的参数快照时，不写回画布节点 runSettings
+    if(splitLayersParamsHome) return;
     if(!composer?.classList?.contains('open')) return;
     // activeComposerNode() 依赖 lastComposerNodeId，个别路径（连锁静默选中等）会把它清空。
     // 那时也要把参数落到选中的节点上，否则「关掉 LLM」这次切换直接丢，
@@ -7102,6 +7123,9 @@ function handleAssetLibraryUpdatedMessage(data={}){
 // 多人协作同步：一个稳定的客户端 id，既用于 WS 连接，也随 saveCanvas 上报，
 // 服务器广播 canvas_updated 时带回 client_id，自己发的就忽略，避免自我刷新。
 const smartClientId = `canvas_smart_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36).slice(-4)}`;
+// 拆分工作台参数条（复用 #dynamicParams）的挂载位置与原始 settings 快照
+let splitLayersParamsHome = null;
+let splitLayersWbSettings = null;
 let canvasSyncInFlight = false;
 let canvasSyncTimer = null;
 let canvasMetaPollTimer = null;
@@ -7536,7 +7560,7 @@ function syncRunButtonState(node=selectedNode()){
     if(!runBtn) return;
     // 只在“当前选中节点自己”忙时禁用运行：节点正在生成/排队，或它本身是正在跑的循环。
     // 不再因为“画布上有任意循环/级联在跑”就全局禁用——跑循环时仍可对其他节点点生成。
-    runBtn.disabled = !isSmartRunnableNode(node) || smartNodeInFlight(node) || smartCascadeIsLoopRunning(node?.id);
+    runBtn.disabled = !isSmartRunnableNode(node) || smartNodeInFlight(node) || Boolean(node?._splitLayerBusy) || smartCascadeIsLoopRunning(node?.id);
     syncNb3SplitButton(node);
     updateRunCreditsBadge(node);
     loadCreditsPublic();
@@ -8716,6 +8740,11 @@ async function loadCanvas(){
         document.getElementById('smartTitle').textContent = canvas.title || tr('canvas.smartCanvas');
         rememberDeletedNodeIds(canvas.deleted_node_ids);
         nodes = (Array.isArray(canvas.nodes) ? canvas.nodes : []).map(normalizeLegacySmartNode).filter(node => node && !deletedNodeIds.has(node.id));
+        // 清理上次异常退出可能被序列化进画布的临时忙碌标记
+        nodes.forEach(node => {
+            if(node && '_splitLayerBusy' in node) delete node._splitLayerBusy;
+            (node?.splitResult?.layers || []).forEach(layer => { if(layer && '_genBusy' in layer) delete layer._genBusy; });
+        });
         migrateSmartGroupImageMembers();
         nodes.forEach(n => { if(isSmartGroupNode(n)) fitSmartGroupBoxToImage(n); });
         canvas.connections = Array.isArray(canvas.connections) ? canvas.connections : [];
@@ -13418,7 +13447,7 @@ function runSmartNodeToolbarAction(nodeId, action){
         return;
     }
     if(action === 'splitLayers'){
-        openSplitLayersEditor(nodeId, index);
+        attachSplitNodeToImage(node, index);
         return;
     }
     const modeMap = {crop:'crop', outpaint:'outpaint', mask:'mask', angle:'angle', brush:'brush', grid:'grid'};
@@ -13521,6 +13550,7 @@ function splitLayersRestoreSnapshot(raw){
     splitLayersRenderList();
     splitLayersRenderBoard();
     splitLayersUpdateHistoryButtons();
+    splitLayersSyncHeadActions();
 }
 
 function splitLayersUpdateHistoryButtons(){
@@ -13742,11 +13772,12 @@ function splitLayersRenderModelSelects(){
     // 预检面板上唯一要显示的引擎信息：有 NB3 就走「一次出 N 层」，没有就明确说在走老链路
     const engineHint = splitLayersEl('splitLayersEngineHint');
     if(engineHint){
-        const nb3 = splitLayersNb3Pick();
-        engineHint.textContent = nb3
-            ? `${tr('smart.splitLayersEngineNb3')} · ${nb3.model}`
-            : tr('smart.splitLayersEngineFallback');
-        engineHint.classList.toggle('warn', !nb3);
+        const selected = splitLayersResolveImageSelection(settings);
+        const useNb3 = isNanoBanana3Model(selected.model);
+        engineHint.textContent = useNb3
+            ? `${tr('smart.splitLayersEngineNb3')} · ${selected.model}`
+            : `${tr('smart.splitLayersEngineFallback')}${selected.model ? ' · ' + selected.model : ''}`;
+        engineHint.classList.toggle('warn', !useNb3);
     }
 }
 
@@ -13818,29 +13849,28 @@ function splitLayersStartSplit(){
         : SPLIT_LAYERS_MIN_LAYERS;
     splitLayersState.targetLayers = v;
     splitLayersWriteTarget(v);
-    // 🚨 首选「一次请求出 N 层」：通道里有 nano-banana-3 就走 nb3（单次扣费、层外透明由提示词约束），
-    //    没有才退回老的逐层提取链路。用户只选层数，不再手动挑模型。
-    const nb3 = splitLayersNb3Pick();
-    splitLayersState.engine = nb3 ? 'nb3' : 'auto';
-    if(nb3){
-        splitLayersState.imageProvider = nb3.provider_id;
-        splitLayersState.imageModel = nb3.model;
-        splitLayersState.chatProvider = '';
-        splitLayersState.chatModel = '';
-    }
-    // 模型下拉的值同步进 state（用户可能刚改完就直接点开始，change 事件不保证先到）
+    // 同步模型下拉的值（用户可能刚改完就直接点开始，change 事件不保证先到）
     for(const [id, field] of [['splitLayersChatProvider','chatProvider'], ['splitLayersChatModel','chatModel'],
                               ['splitLayersImageProvider','imageProvider'], ['splitLayersImageModel','imageModel']]){
-        if(splitLayersState.engine === 'nb3') break;
         const el = splitLayersEl(id);
         if(el?.value) splitLayersState[field] = el.value;
     }
+    // 只有用户明确选中 nano-banana-3 走 nb3 一次出多层；其他模型一律走老链路（analyze→逐层提取），
+    // 不再偷偷用 nb3 覆盖用户选的生图通道/模型。
+    // 工作台顶部参数条（#dynamicParams）直接改的就是 settings；以它为准，不再被旧的隐藏下拉覆盖
+    const cfg = splitLayersResolveRunConfig(settings);
+    splitLayersState.engine = cfg.engine;
+    splitLayersState.imageProvider = cfg.image_provider_id;
+    splitLayersState.imageModel = cfg.image_model;
+    splitLayersState.chatProvider = cfg.provider_id;
+    splitLayersState.chatModel = cfg.model;
     // 重拆：清掉上一轮的结果
     splitLayersState.layers = [];
     splitLayersState.selectedId = '';
     splitLayersState.selectedCanvasIds = [];
     splitLayersState.ready = false;
     splitLayersResetHistory();
+    splitLayersSyncHeadActions();
     splitLayersRenderList();
     splitLayersSetBusy(true);
     splitLayersSetProgress(true, tr('smart.splitLayersAnalyzing'), 0.05);
@@ -14073,10 +14103,51 @@ function splitLayersRenderBoard(){
         const handles = SPLIT_LAYERS_HANDLES.map(h =>
             `<i class="sl-handle ${h}" data-split-handle="${h}"></i>`).join('')
             + '<i class="sl-handle rot" data-split-handle="rot"></i>';
+        const gen = layer._generating ? splitLayersLayerGenHtml(layer) : '';
         return `<div class="${cls}" data-split-node="${escapeAttr(layer.id)}" style="${style}">`
-            + `${inner}${handles}</div>`;
+            + `${inner}${handles}${gen}</div>`;
     }).join('');
     splitLayersRenderSelTools();
+}
+
+function splitLayersLayerGenHtml(layer){
+    const g = layer._generating || {};
+    const pct = Math.max(0, Math.min(100, Number(g.percent) || 0));
+    return `<div class="sl-layer-gen" data-sl-gen-layer="${escapeAttr(layer.id)}">
+        <div class="sl-layer-gen-card">
+            <span class="sl-layer-gen-spinner"></span>
+            <span class="sl-layer-gen-text">${escapeHtml(g.text || tr('smart.splitLayersPromptWorking'))}</span>
+            <span class="sl-layer-gen-pct">${pct > 0 ? pct + '%' : ''}</span>
+            <div class="sl-layer-gen-bar"><i style="width:${pct}%"></i></div>
+        </div>
+    </div>`;
+}
+
+function splitLayersSetLayerGen(layer, state){
+    if(!layer) return;
+    if(state) layer._generating = state;
+    else delete layer._generating;
+    const layerEl = splitLayersLayerNode(layer.id);
+    if(!layerEl) return;
+    let overlay = layerEl.querySelector('.sl-layer-gen');
+    if(!state){
+        overlay?.remove();
+        layerEl.classList.remove('is-generating');
+        return;
+    }
+    layerEl.classList.add('is-generating');
+    if(!overlay){
+        layerEl.insertAdjacentHTML('beforeend', splitLayersLayerGenHtml(layer));
+        overlay = layerEl.querySelector('.sl-layer-gen');
+    }
+    if(!overlay) return;
+    const pct = Math.max(0, Math.min(100, Number(state.percent) || 0));
+    const textEl = overlay.querySelector('.sl-layer-gen-text');
+    if(textEl && state.text) textEl.textContent = state.text;
+    const pctEl = overlay.querySelector('.sl-layer-gen-pct');
+    if(pctEl) pctEl.textContent = pct > 0 ? pct + '%' : '';
+    const fill = overlay.querySelector('.sl-layer-gen-bar i');
+    if(fill) fill.style.width = pct + '%';
 }
 
 // 拖拽过程中只改被拖那一层的 style，不整块重排（否则控制点会跟着抖）
@@ -14372,10 +14443,11 @@ async function splitLayersCompositeTo(ctx, cw, ch, onlyLayer, onlySet){
         if(splitLayersIsPixelText(layer) || (layer.url && layer.kind !== 'text')){
             try{
                 const img = await splitLayersLoadImage(layer.url);
-                // 🚨 PNG 是整幅画布尺寸，而盒子可能是元素自己那一小块（见 splitLayersBoxFor）：
-                //    平移后坐标系的原点在**盒子左上角**，所以要把整张图挪到 -box 处才落在画布原点。
-                //    漏了这一步，元素在「导出 / 铺到画布」时会整体偏移（画板上却是对的）。
-                ctx.drawImage(img, -layer.box.x, -layer.box.y, cw, ch);
+                // 🚨 PNG 是整幅画布尺寸，画布坐标系原点就在 (0,0)：
+                //    画板 DOM 里 <img> 是用 left:-box.x/top:-box.y 放进 box 里抵消 box 偏移，
+                //    但 canvas 合成时 box 偏移已经由 translate(cx)/translate(-cx) 绕中心完成，
+                //    这里必须把整幅图直接画在 (0,0)，不能再减一次 box.x/box.y（会整体错位）。
+                ctx.drawImage(img, 0, 0, cw, ch);
             }catch(err){
                 console.warn('[split-layers] 合成时跳过该层', layer.id, err);
             }
@@ -14520,16 +14592,105 @@ function splitLayersSyncCanvasAction(){
     if(mergeBtn) mergeBtn.disabled = !has || Boolean(splitLayersState.busy);
     const mergeCount = splitLayersEl('splitLayersMergeCount');
     if(mergeCount) mergeCount.textContent = count ? `· ${count}` : '';
+    splitLayersSyncHeadActions();
+}
+
+// 工作台左上角：检测到多图层结果后只保留「图层展开」+ 撤销/恢复；
+// 未拆出多图层时仍是层数步进器 + 开始拆分。
+function splitLayersSyncHeadActions(){
+    const multi = splitLayersState.ready && splitLayersState.layers.length > 1;
+    const stepper = splitLayersEl('splitLayersStepDown')?.closest('.sl-stepper');
+    const startBtn = splitLayersEl('splitLayersStartBtn');
+    const expandBtn = splitLayersEl('splitLayersExpandBtn');
+    if(stepper) stepper.hidden = multi;
+    if(startBtn) startBtn.hidden = multi;
+    if(expandBtn){
+        expandBtn.hidden = !multi;
+        expandBtn.disabled = Boolean(splitLayersState.busy);
+    }
+}
+
+// 将指定图层烘焙成独立 PNG 并作为图片节点导入画布（仅导入传入/勾选的图层）
+async function splitLayersImportLayersToCanvas(layerIds){
+    if(!splitLayersState.ready || !splitLayersState.layers.length){
+        toast(tr('smart.splitLayersNothingToCanvas'));
+        return;
+    }
+    const source = nodes.find(n => n.id === splitLayersState.nodeId);
+    if(!source){ toast(tr('smart.splitLayersNoNode')); return; }
+    const wanted = new Set(layerIds || []);
+    const pickable = splitLayersState.layers.slice()
+        .sort((a, b) => (Number(a.z) || 0) - (Number(b.z) || 0))
+        .filter(layer => wanted.has(layer.id) && !layer.hidden);
+    if(!pickable.length){ toast(tr('smart.splitLayersImportEmpty')); return; }
+    splitLayersSetBusy(true);
+    splitLayersSetStatus(tr('smart.splitLayersImportWorking'), '');
+    try{
+        pushUndo();
+        const {cv, ctx, cw, ch} = splitLayersNewCanvas();
+        const rect = nodeRect(source);
+        let offsetX = Math.round(rect.x + rect.width + 200);
+        const created = [];
+        for(const layer of pickable){
+            splitLayersEnsureEditable(layer);
+            ctx.clearRect(0, 0, cw, ch);
+            await splitLayersCompositeTo(ctx, cw, ch, layer.id);
+            const url = await splitLayersUploadCanvas(cv, `${layer.name || layer.id}.png`);
+            const newNode = createImageNodeAt(
+                {x:offsetX, y:Math.round(rect.y)},
+                [{url, name:`${layer.name || layer.id}.png`, kind:'image'}],
+                {select:false, skipUndo:true}
+            );
+            if(newNode){
+                newNode.title = layer.name || tr('smart.splitLayersLayer');
+                created.push(newNode.id);
+            }
+            offsetX += 240;
+        }
+        if(!created.length){ toast(tr('smart.splitLayersNothingToCanvas')); return; }
+        selectedIds = created.slice();
+        selectedId = created[0];
+        selectedImage = {nodeId:'', index:-1};
+        render();
+        scheduleSave();
+        toast(trf('smart.splitLayersImportDone', {n:created.length}));
+    }catch(err){
+        toast(err?.message || String(err));
+    }finally{
+        splitLayersSetBusy(false);
+    }
+}
+
+// 左上角「图层展开」：把当前拆分出的全部可见图层铺到来源卡片右侧
+async function splitLayersExpandToCanvas(){
+    if(!splitLayersState.ready || !splitLayersState.layers.length){
+        toast(tr('smart.splitLayersNothingToCanvas'));
+        return;
+    }
+    const ids = splitLayersState.layers.filter(l => !l.hidden).map(l => l.id);
+    await splitLayersImportLayersToCanvas(ids);
+}
+
+// 左下角「导入画布」：仅导入用户勾选的图层
+async function splitLayersImportSelectedToCanvas(){
+    const ids = splitLayersState.selectedCanvasIds.slice();
+    if(!ids.length){
+        toast(tr('smart.splitLayersImportEmpty'));
+        return;
+    }
+    await splitLayersImportLayersToCanvas(ids);
 }
 
 function splitLayersPickProviders(){
-    // 直接读用户在预检面板里选的 (通道, 模型)；没选过时 splitLayersRenderModelSelects() 已填好默认值。
-    const st = splitLayersState;
+    // 生图通道/模型以工作台参数条（当前 settings）或上次保存的拆分参数为准；未选过时回落到 nano-banana-3。
+    // 分析（对话）通道/模型沿用拆分层持久化的 GPT 选择，未选过时取配置里第一个 GPT 通道。
+    const img = splitLayersResolveImageSelection(settings);
+    const chat = splitLayersChatRunSelection();
     return {
-        provider_id: st.chatProvider || '',
-        model: st.chatModel || '',
-        image_provider_id: st.imageProvider || '',
-        image_model: st.imageModel || ''
+        provider_id: chat.provider_id,
+        model: chat.model,
+        image_provider_id: img.provider_id,
+        image_model: img.model
     };
 }
 
@@ -14548,6 +14709,62 @@ function splitLayersNb3Pick(){
         if(model) return {provider_id: p.id, model};
     }
     return null;
+}
+
+// 拆分层分析（对话/视觉）模型：沿用弹层/旧版持久化的 GPT 选择，没选过就取配置里第一个 GPT 通道的首个 GPT 模型。
+function splitLayersChatRunSelection(){
+    const saved = splitLayersReadSel('chat');
+    const providers = splitLayersGptProviders();
+    if(!providers.length) return {provider_id:'', model:''};
+    const provider = providers.find(p => p.id === saved.provider) || providers[0];
+    const models = splitLayersGptModels(provider.id);
+    return {
+        provider_id: provider.id,
+        model: models.includes(saved.model) ? saved.model : (models[0] || '')
+    };
+}
+
+// 拆分层生图模型：当前 composer / 工作台参数条选中的 (通道, 模型) → 上次保存的拆分参数 → nano-banana-3 兜底。
+// （参数条里的模型可以随时在下方 composer / 工作台顶部切换；不再写死 nano-banana-3。）
+function splitLayersResolveImageSelection(source = settings){
+    const providerId = String(source?.provider_id || '').trim();
+    const model = String(source?.model || '').trim();
+    if(providerId && model && (providerImageModels(providerId) || []).includes(model)){
+        return {provider_id:providerId, model};
+    }
+    try{
+        const saved = JSON.parse(localStorage.getItem(SPLIT_LAYERS_WB_SETTINGS_KEY) || '{}') || {};
+        const sp = String(saved.provider_id || '').trim();
+        const sm = String(saved.model || '').trim();
+        if(sp && sm && (providerImageModels(sp) || []).includes(sm)){
+            return {provider_id:sp, model:sm};
+        }
+    }catch(e){ /* 忽略脏数据 */ }
+    const nb3 = splitLayersNb3Pick();
+    return nb3 ? {provider_id:nb3.provider_id, model:nb3.model} : {provider_id:'', model:''};
+}
+
+// 拆分默认生图模型：有 nano-banana-3 就用它；没有则用配置里第一个可生图通道的首个模型。
+function splitLayersDefaultImageSelection(){
+    const nb3 = splitLayersNb3Pick();
+    if(nb3) return {provider_id:nb3.provider_id, model:nb3.model};
+    const provider = (typeof agentGenProviders === 'function' ? agentGenProviders() : [])[0];
+    const model = provider ? ((providerImageModels(provider.id) || [])[0] || '') : '';
+    return {provider_id:provider?.id || '', model};
+}
+
+// 拆分任务完整参数：只有生图模型明确是 nano-banana-3 才走 nb3 一次出多层；其他模型一律走老链路（analyze→逐层提取）。
+function splitLayersResolveRunConfig(source = settings){
+    const img = splitLayersResolveImageSelection(source);
+    const chat = splitLayersChatRunSelection();
+    const engineSpec = isNanoBanana3Model(img.model) ? {engine:'nb3'} : {engine:'auto'};
+    return {
+        provider_id: chat.provider_id,
+        model: chat.model,
+        image_provider_id: img.provider_id,
+        image_model: img.model,
+        ...engineSpec
+    };
 }
 
 // 量一层的「内容盒 + alpha 掩膜」：模型返回的是整幅画布透明 PNG，用不透明包围盒当
@@ -14579,9 +14796,11 @@ function splitLayersMeasureLayer(layer){
             }
         }
         layer._alpha = {w, h, data, scale};
+        // 图层 PNG 永远是整幅画布尺寸：alpha 盒就是画布坐标，不能再叠加旧的 bbox/box
+        // （每次重开画布 re-measure 会把上一次的偏移再加一遍，越量越偏，图像被移出卡片 → 空白）
         layer.alphaBox = maxX >= 0 ? {
-            x: Number(layer.bbox?.[0] || 0) + minX / scale,
-            y: Number(layer.bbox?.[1] || 0) + minY / scale,
+            x: minX / scale,
+            y: minY / scale,
             w: Math.max(1, (maxX - minX + 1) / scale),
             h: Math.max(1, (maxY - minY + 1) / scale)
         } : null;
@@ -14666,57 +14885,223 @@ function splitLayersSyncPromptBar(){
     }
 }
 
+// 把画布现成的 #dynamicParams 参数条（通道/模型/尺寸/质量/高级参数/张数）搬进拆分工作台标题下方；
+// 关闭工作台时搬回 composer —— 与视角模式同一套节点复用，规则天然完全一致。
+function mountSplitLayersParams(active){
+    if(!dynamicParams) return;
+    const host = splitLayersEl('splitLayersWbParams');
+    if(active && host){
+        if(!splitLayersParamsHome){
+            splitLayersParamsHome = { parent: dynamicParams.parentElement, next: dynamicParams.nextElementSibling };
+            splitLayersWbSettings = { settings: {...settings}, subject: activeSettingsSubject(), lastNode: lastComposerNodeId };
+        }
+        if(dynamicParams.parentElement !== host){
+            // 先切到工作台自己的参数快照，再渲染到标题下方
+            splitLayersLoadWbSettings();
+            host.appendChild(dynamicParams);
+        }
+        renderDynamicParams();
+        return;
+    }
+    if(splitLayersParamsHome && splitLayersParamsHome.parent){
+        if(!active) splitLayersSaveWbSettings();
+        const { parent, next } = splitLayersParamsHome;
+        // 还原画布 composer 原来的 settings 再渲染
+        const prev = splitLayersWbSettings;
+        settings = cloneSmartSettings(prev?.settings || canvasDefaultSmartSettings || initialSmartSettings);
+        lastComposerNodeId = prev?.lastNode || '';
+        splitLayersParamsHome = null;
+        splitLayersWbSettings = null;
+        if(dynamicParams.parentElement !== parent){
+            parent.insertBefore(dynamicParams, next && next.parentElement === parent ? next : null);
+        }
+        renderDynamicParams();
+    }
+}
+
+const SPLIT_LAYERS_WB_SETTINGS_KEY = 'slWbRunSettings';
+function splitLayersLoadWbSettings(){
+    let saved = {};
+    try{ saved = JSON.parse(localStorage.getItem(SPLIT_LAYERS_WB_SETTINGS_KEY) || '{}') || {}; }catch(e){ saved = {}; }
+    const savedProvider = String(saved.provider_id || '').trim();
+    const savedModel = String(saved.model || '').trim();
+    const hasSaved = !!(savedProvider && savedModel && (providerImageModels(savedProvider) || []).includes(savedModel));
+    const fallback = hasSaved ? {provider_id:savedProvider, model:savedModel} : splitLayersDefaultImageSelection();
+    settings = {
+        ...cloneSmartSettings(canvasDefaultSmartSettings || initialSmartSettings),
+        ...saved,
+        provider_id:fallback.provider_id,
+        model:fallback.model,
+        engine:'api',
+        apiKind:'image',
+        count:1
+    };
+}
+function splitLayersSaveWbSettings(){
+    try{
+        localStorage.setItem(SPLIT_LAYERS_WB_SETTINGS_KEY, JSON.stringify({
+            provider_id:settings.provider_id,
+            model:settings.model,
+            ratio:settings.ratio,
+            resolution:settings.resolution,
+            quality:settings.quality,
+            outputFormat:settings.outputFormat,
+            background:settings.background,
+            moderation:settings.moderation,
+            complexity:settings.complexity,
+            outputCompression:settings.outputCompression,
+            gifFrames:settings.gifFrames,
+            gifDelay:settings.gifDelay,
+            customRatio:settings.customRatio,
+            customWidth:settings.customWidth,
+            customHeight:settings.customHeight,
+            customSize:settings.customSize
+        }));
+    }catch(e){}
+}
+
 async function splitLayersGenerateForSelected(){
     const layer = splitLayersSelected();
     if(!layer) return toast(tr('smart.splitLayersNoSel'));
+    if(layer._genBusy) return;
     const input = splitLayersEl('splitLayersPromptInput');
-    const prompt = String(input?.value || '').trim();
+    const prompt = String(input?.value ?? input?.innerText ?? input?.textContent ?? '').trim();
     if(!prompt) return toast(tr('smart.splitLayersPromptEmpty'));
-    const pick = splitLayersNb3Pick();
-    if(!pick) return splitLayersFail(tr('smart.splitLayersNoProvider'));
+    // 参数全部取自工作台上方的 composer 参数条：#dynamicParams 已经搬到这里，settings 与主画布同一套规则
+    const providerId = String(settings.provider_id || '');
+    const model = String(settings.model || '');
+    if(!providerId || !model){
+        return toast(tr('smart.splitLayersNoProvider'));
+    }
+    const runSettings = {
+        ...cloneSmartSettings(settings),
+        provider_id: providerId,
+        model,
+        engine:'api',
+        apiKind:'image',
+        count:1
+    };
     const btn = splitLayersEl('splitLayersPromptRun');
     if(btn){ btn.disabled = true; btn.classList.add('busy'); }
     splitLayersSetStatus(tr('smart.splitLayersPromptWorking'), '');
+    layer._genBusy = true;
+    const startedAt = Date.now();
+    // 生成动画 + 实时进度直接叠在当前图层上
+    splitLayersSetLayerGen(layer, {percent: 2, text: tr('smart.splitLayersPromptWorking')});
+    let timer = 0;
+    const stopPoll = () => { if(timer){ clearInterval(timer); timer = 0; } };
     try{
-        const res = await fetch('/api/canvas-image-tasks', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                prompt,
-                provider_id: pick.provider_id,
-                model: pick.model,
-                size: '',
-                aspect_ratio: '',
-                resolution: '',
-                n: 1,
-                reference_images: [{url: layer.url, name: layer.name || layer.id}]
-            })
-        });
-        if(!res.ok) throw new Error(await apiErrorText(res));
-        const task = await res.json();
-        const taskId = task.task_id;
+        // 走主画布同一套 runApiGeneration：模型专属参数（比例/尺寸/质量/输出格式/GIF/高级参数）按同一规则下发
+        const refs = [{url: layer.url, name: layer.name || layer.id, kind:'image'}];
+        const taskResult = await runApiGeneration(prompt, refs, runSettings);
+        const taskId = Array.isArray(taskResult?.taskIds) ? taskResult.taskIds[0] : '';
         if(!taskId) throw new Error(tr('smart.splitLayersPromptFailed'));
-        const deadline = Date.now() + 20 * 60 * 1000;
-        while(Date.now() < deadline){
-            await new Promise(r => setTimeout(r, 2500));
-            const poll = await fetch(`/api/canvas-image-tasks/${encodeURIComponent(taskId)}`);
-            if(!poll.ok) throw new Error(`HTTP ${poll.status}`);
-            const t = await poll.json();
-            if(t.status === 'succeeded'){
-                const urls = resultMediaUrls(t.result).map(item => typeof item === 'string' ? item : item?.url).filter(Boolean);
-                if(!urls.length) throw new Error(tr('smart.splitLayersPromptFailed'));
-                splitLayersShowCandidate(layer.id, urls[0]);
-                splitLayersSetStatus(tr('smart.splitLayersPromptDone'), '');
-                return;
-            }
-            if(t.status === 'failed') throw new Error(t.error || tr('smart.splitLayersPromptFailed'));
-        }
-        throw new Error(tr('smart.splitLayersTimeout'));
+        const result = await new Promise((resolve, reject) => {
+            const deadline = Date.now() + 20 * 60 * 1000;
+            let settled = false;
+            const finish = (fn, value) => {
+                if(settled) return;
+                settled = true;
+                stopPoll();
+                fn(value);
+            };
+            const tick = async () => {
+                if(settled) return;
+                if(Date.now() > deadline){
+                    finish(reject, new Error(tr('smart.splitLayersTimeout')));
+                    return;
+                }
+                try{
+                    const poll = await fetch(`/api/canvas-image-tasks/${encodeURIComponent(taskId)}`);
+                    if(!poll.ok) throw new Error(`HTTP ${poll.status}`);
+                    const t = await poll.json();
+                    const elapsed = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+                    const rawProgress = Number(t.progress);
+                    let percent = Number.isFinite(rawProgress) && rawProgress > 0
+                        ? Math.max(2, Math.min(99, Math.round(rawProgress)))
+                        : 0;
+                    if(!percent){
+                        // 上游没有数值进度时按已用时给出平滑增长的实时进度（到 95% 封顶，完成时 100%）
+                        percent = Math.min(95, Math.max(2, 2 + Math.round(93 * (1 - Math.exp(-elapsed / 75)))));
+                    }
+                    splitLayersSetLayerGen(layer, {
+                        percent,
+                        text:`${tr('smart.splitLayersPromptWorking')} · ${elapsed}s`
+                    });
+                    if(t.status === 'succeeded'){
+                        finish(resolve, t.result || {});
+                        return;
+                    }
+                    if(t.status === 'failed'){
+                        finish(reject, new Error(t.error || tr('smart.splitLayersPromptFailed')));
+                        return;
+                    }
+                }catch(err){
+                    if(err && /HTTP \d+/.test(err.message || '')){
+                        finish(reject, err);
+                    }
+                }
+            };
+            timer = setInterval(tick, 1000);
+            tick();
+        });
+        const urls = resultMediaUrls(result).map(item => typeof item === 'string' ? item : item?.url).filter(Boolean);
+        if(!urls.length) throw new Error(tr('smart.splitLayersPromptFailed'));
+        await splitLayersReplaceLayerWithGenerated(layer, urls[0]);
+        splitLayersSetStatus(tr('smart.splitLayersPromptReplaced'), '');
+        splitLayersSetLayerGen(layer, null);
+        toast(tr('smart.splitLayersPromptReplaced'));
     }catch(err){
+        stopPoll();
+        splitLayersSetLayerGen(layer, null);
         toast(err?.message || String(err));
         splitLayersSetStatus(tr('smart.splitLayersPromptFailed'), '');
     }finally{
+        delete layer._genBusy;
         if(btn){ btn.disabled = false; btn.classList.remove('busy'); }
+        splitLayersRenderList();
+        splitLayersRenderBoard();
+        splitLayersSaveRecord();
+    }
+}
+
+// 把生成结果按图层原有框/角度/位移合成回整幅画布，直接替换当前图层（不建候选、不丢位置）
+async function splitLayersReplaceLayerWithGenerated(layer, url){
+    const cw = Math.max(1, Number(splitLayersState.canvas.width) || 1);
+    const ch = Math.max(1, Number(splitLayersState.canvas.height) || 1);
+    splitLayersPushHistory();
+    // 结果作为整幅画布位图覆盖该层（文字层也转为图片层，之后仍可按像素层变换）
+    layer.kind = 'image';
+    layer.method = 'model';
+    splitLayersEnsureEditable(layer);
+    // 重新合成到该层当前变换后的整幅画布透明 PNG（背景/元素层保持原位、保持透视与大小）
+    const img = await splitLayersLoadImage(url);
+    const box = layer.box || {x:0, y:0, w:cw, h:ch};
+    const edit = layer.edit || {};
+    const cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    const ctx = cv.getContext('2d');
+    ctx.translate(box.x + box.w / 2 + (Number(edit.tx) || 0), box.y + box.h / 2 + (Number(edit.ty) || 0));
+    ctx.rotate(((Number(edit.rotate) || 0) * Math.PI) / 180);
+    ctx.scale((Number(edit.sx) || 1) * (Number(edit.scale) || 1), (Number(edit.sy) || 1) * (Number(edit.scale) || 1));
+    const k = Math.min(box.w / Math.max(1, img.naturalWidth), box.h / Math.max(1, img.naturalHeight));
+    const dw = Math.max(1, img.naturalWidth * k), dh = Math.max(1, img.naturalHeight * k);
+    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+    const uploaded = await splitLayersUploadCanvas(cv, 'split-layer-edit.png');
+    layer.url = uploaded;
+    layer.name = layer.name || layer.id;
+    layer.bbox = [0, 0, cw, ch];
+    layer.box = {x:0, y:0, w:cw, h:ch};
+    layer.edit = {tx:0, ty:0, scale:1, sx:1, sy:1, rotate:0, opacity:Number(edit.opacity ?? 1)};
+    layer.editInit = {...layer.edit};
+    layer._alpha = null;
+    layer.alphaBox = null;
+    delete layer._previewUrl;
+    delete layer._previewFor;
+    try{ await splitLayersMeasureLayer(layer); }catch(e){}
+    if(layer.alphaBox){
+        layer.bbox = [layer.alphaBox.x, layer.alphaBox.y, layer.alphaBox.w, layer.alphaBox.h];
+        layer.box = splitLayersBoxFor(layer);
     }
 }
 
@@ -14748,6 +15133,8 @@ async function splitLayersApplyCandidate(){
     layer.name = layer.name || layer.id;
     layer._alpha = null;
     layer.alphaBox = null;
+    delete layer._previewUrl;
+    delete layer._previewFor;
     splitLayersDiscardCandidate();
     await splitLayersMeasureLayer(layer);
     if(layer.alphaBox){
@@ -14938,6 +15325,9 @@ function splitLayersBindOnce(){
     let drag = null;
     const onDown = (event) => {
         if(!splitLayersState.ready || event.button !== 0) return;
+        // 提示词栏 / 候选预览 / 工具条 / 表单控件叠在画板上方：不能走画板命中测试，
+        // 否则 preventDefault() 会吞掉 pointerdown 的默认聚焦行为，输入框永远点不进去。
+        if(event.target.closest?.('.sl-prompt-bar, .sl-candidate, .sl-stage-bar, .sl-text-bar, .sl-empty-hint, input, textarea, select, button, a, label')) return;
         let node = event.target.closest?.('.sl-layer[data-split-node]');
         // 图层是「整幅画布透明 PNG」且画板整体接管指针（CSS: .sl-layer{pointer-events:none}），
         // 所以点空白处时 target 不是层，要用 alpha 命中测试反查光标下面是哪一层。
@@ -15043,7 +15433,7 @@ function splitLayersBindOnce(){
     if(promptRun) promptRun.addEventListener('click', () => splitLayersGenerateForSelected());
     const promptInput = splitLayersEl('splitLayersPromptInput');
     if(promptInput) promptInput.addEventListener('keydown', (event) => {
-        if(event.key === 'Enter' && !event.shiftKey){
+        if(event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229){
             event.preventDefault();
             splitLayersGenerateForSelected();
         }
@@ -15068,7 +15458,9 @@ function splitLayersBindOnce(){
     const redoBtn = splitLayersEl('splitLayersRedoBtn');
     if(redoBtn) redoBtn.addEventListener('click', () => splitLayersRedo());
     const mergeBtn = splitLayersEl('splitLayersMergeBtn');
-    if(mergeBtn) mergeBtn.addEventListener('click', () => splitLayersDownloadMerged());
+    if(mergeBtn) mergeBtn.addEventListener('click', () => splitLayersImportSelectedToCanvas());
+    const expandBtn = splitLayersEl('splitLayersExpandBtn');
+    if(expandBtn) expandBtn.addEventListener('click', () => splitLayersExpandToCanvas());
     // Ctrl/Cmd+Z 撤销、Shift+Z / Ctrl+Y 重做：窗口里任何地方都生效（输入框里除外）
     if(!document.__slHistoryKeys){
         document.__slHistoryKeys = true;
@@ -15166,6 +15558,7 @@ function openSplitLayersEditor(nodeId, index){
     if(splitLayersState.pollTimer){ clearTimeout(splitLayersState.pollTimer); splitLayersState.pollTimer = null; }
     splitLayersBindOnce();
     modal.classList.add('open');
+    mountSplitLayersParams(true);
     const sub = splitLayersEl('splitLayersSubtitle');
     if(sub) sub.textContent = item.name || node.title || '';
     splitLayersRenderList();
@@ -15190,6 +15583,7 @@ function closeSplitLayersEditor(){
     splitLayersSaveRecord();
     const modal = splitLayersEl('splitLayersModal');
     if(modal) modal.classList.remove('open');
+    mountSplitLayersParams(false);
     splitLayersState.open = false;
     if(splitLayersState.pollTimer){
         clearTimeout(splitLayersState.pollTimer);
@@ -15265,6 +15659,38 @@ function createSplitNode(x, y){
     render();
     scheduleSave();
     return node;
+}
+
+// 图片卡片顶部「拆分图层」：不再开旧弹窗，直接在卡片右侧建一个「拆分图层」节点并用输入线连上；
+// 同一张卡片已经连过拆分节点就选中已有的，避免重复叠卡。
+function attachSplitNodeToImage(sourceNode, index=0){
+    if(!sourceNode) return null;
+    const item = imageForDisplay(sourceNode.images?.[index] ?? sourceNode.images?.[0]);
+    if(!item?.url || mediaKindForItem(item) !== 'image'){
+        toast(tr('smart.splitLayersNeedImage'));
+        return null;
+    }
+    const existing = nodes.find(n => n.type === 'smart-split' && (
+        (n.inputNodeIds || []).includes(sourceNode.id)
+        || (canvas?.connections || []).some(c => c.from === sourceNode.id && c.to === n.id)
+    ));
+    if(existing){
+        selectedId = existing.id;
+        selectedIds = [];
+        selectedImage = {nodeId:'', index:-1};
+        render();
+        scheduleSave();
+        return existing;
+    }
+    const rect = nodeRect(sourceNode);
+    const split = createSplitNode(Math.round(rect.x + rect.width + 80), Math.round(rect.y));
+    if(split){
+        split.splitSourceUrl = item.url;
+        connectInputNode(sourceNode.id, split.id);
+        render();
+        scheduleSave();
+    }
+    return split;
 }
 
 // 卡片宽高比：拆分结果的画布优先，未拆分时用源图（加载后回写 splitSourceRatio）
@@ -15521,42 +15947,60 @@ function splitNodeGetHoverPreview(){
     return el;
 }
 function splitNodeHideHoverPreview(){
+    splitNodeHoverPreviewSeq++;
     if(splitNodeHoverPreview) splitNodeHoverPreview.classList.remove('show');
 }
 // 裁出该层真实内容作为预览图（本地 canvas，不上传），结果缓存到 layer._previewUrl
 function splitNodeLayerPreviewUrl(layer, cw, ch){
     if(!layer?.url) return Promise.resolve('');
-    if(layer._previewUrl) return Promise.resolve(layer._previewUrl);
+    if(layer._previewUrl && layer._previewFor === layer.url) return Promise.resolve(layer._previewUrl);
     return splitLayersLoadImage(layer.url).then(img => {
         const b = layer.box || {x:0, y:0, w:cw, h:ch};
+        const iw = img.naturalWidth || cw;
+        const ih = img.naturalHeight || ch;
+        // 缓存图限制最长边 640，避免把 4K 层的裁切 dataURL 塞进内存/存档
+        const zoom = Math.min(1, 640 / Math.max(1, b.w, b.h));
         const cv = document.createElement('canvas');
-        cv.width = Math.max(1, Math.round(b.w));
-        cv.height = Math.max(1, Math.round(b.h));
-        cv.getContext('2d').drawImage(img, -b.x, -b.y);
+        cv.width = Math.max(1, Math.round(b.w * zoom));
+        cv.height = Math.max(1, Math.round(b.h * zoom));
+        cv.getContext('2d').drawImage(
+            img,
+            b.x * iw / cw, b.y * ih / ch, b.w * iw / cw, b.h * ih / ch,
+            0, 0, cv.width, cv.height
+        );
         layer._previewUrl = cv.toDataURL('image/png');
+        layer._previewFor = layer.url;
         return layer._previewUrl;
     }).catch(() => '');
 }
+let splitNodeHoverPreviewSeq = 0;
 async function splitNodeShowHoverPreview(node, layer, clientX, clientY){
     const el = splitNodeGetHoverPreview();
     const cardEl = world.querySelector(`.image-node[data-id="${CSS.escape(node.id)}"]`);
     if(!cardEl) return;
+    const seq = ++splitNodeHoverPreviewSeq;
     const rect = cardEl.getBoundingClientRect();
-    const w = Math.max(160, Math.round(rect.width));
-    const h = Math.max(120, Math.round(rect.height));
+    // 预览窗比卡片小 1/3，不再抢画面
+    const w = Math.max(120, Math.round(rect.width * 2 / 3));
+    const h = Math.max(90, Math.round(rect.height * 2 / 3));
     const nameEl = el.querySelector('.snhp-name');
     if(nameEl) nameEl.textContent = layer.name || tr('smart.splitLayersLayer');
     const cw = Math.max(1, Number(node.splitResult?.canvas?.width) || 1);
     const ch = Math.max(1, Number(node.splitResult?.canvas?.height) || 1);
     const url = await splitNodeLayerPreviewUrl(layer, cw, ch);
+    if(seq !== splitNodeHoverPreviewSeq) return;
     const img = el.querySelector('img');
-    if(img && url && img.getAttribute('src') !== url) img.src = url;
+    if(img){
+        if(url && img.getAttribute('src') !== url) img.src = url;
+        if(!url) img.removeAttribute('src');
+    }
+    const totalH = h + 36;
     let left = clientX + 20;
-    let top = clientY - h / 2;
+    let top = clientY - totalH / 2;
     left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
-    top = Math.max(8, Math.min(top, window.innerHeight - h - 48));
+    top = Math.max(8, Math.min(top, window.innerHeight - totalH - 8));
     el.style.width = `${w}px`;
-    el.style.height = `${h + 36}px`;
+    el.style.height = `${totalH}px`;
     el.style.left = `${left}px`;
     el.style.top = `${top}px`;
     el.classList.add('show');
@@ -15707,42 +16151,83 @@ function splitNodeHitLayer(node, boardEl, clientX, clientY){
 // 单层图生图：结果按该层当前的框／角度／位置重新合成回「整幅画布透明层」，
 // 这样合并图、面板、展开三处都还是同一套「整幅 PNG + 框」的不变式。
 async function splitNodeLayerGenerate(node, layer, prompt){
+    if(!node || !layer) return;
+    if(node._splitLayerBusy || layer._genBusy) return;
     const pick = splitLayersNb3Pick();
-    if(!pick) return toast(tr('smart.splitLayersNoProvider'));
+    const providerId = String(settings.provider_id || pick?.provider_id || '');
+    const model = String(settings.model || pick?.model || '');
+    if(!providerId || !model) return toast(tr('smart.splitLayersNoProvider'));
     const cw = Math.max(1, Math.round(Number(node.splitResult?.canvas?.width) || 0));
     const ch = Math.max(1, Math.round(Number(node.splitResult?.canvas?.height) || 0));
-    toast(tr('smart.splitLayerGenerating'));
+    const refs = [{url: layer.url, name: layer.name || layer.id, kind:'image', natural_w:cw, natural_h:ch}];
+    node._splitLayerBusy = true;
+    layer._genBusy = true;
+    syncRunButtonState(node);
+    pushUndo();
+    const meta = snapshotRunMeta(prompt, node.id, prompt, refs);
+    const runLog = smartRunSnapshot(node, prompt, refs, 'image');
+    const runLogStart = nowMs();
+    // 进度卡挂在拆分卡片右侧（不压住原节点），走普通 smart-image 的 pending 进度卡
+    const cardRect = nodeRect(node);
+    const pendingBox = pendingBoxSize(1, {refs});
+    const pendingNode = {
+        id: uid('smart'),
+        type: 'smart-image',
+        x: Math.round(cardRect.x + cardRect.width + 60),
+        y: Math.round(cardRect.y + Math.max(0, (cardRect.height - pendingBox.h) / 2)),
+        title: tr('smart.splitLayersLayer'),
+        images: [],
+        pending: 1,
+        pendingTotal: 1,
+        running: true,
+        runStartedAt: nowMs(),
+        runTimerHidden: false,
+        w: pendingBox.w,
+        h: pendingBox.h,
+        scale: MEDIA_NODE_DEFAULT_SCALE,
+        created_at: Date.now()
+    };
+    nodes.push(pendingNode);
+    connectInputNode(node.id, pendingNode.id);
+    attachRunMeta(pendingNode, meta);
+    render();
+    let taskSubmitted = false;
     try{
+        toast(tr('smart.splitLayerGenerating'));
         const res = await fetch('/api/canvas-image-tasks', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({
                 prompt,
-                provider_id: pick.provider_id,
-                model: pick.model,
+                provider_id: providerId,
+                model,
                 size: '', aspect_ratio: '', resolution: '', n: 1,
-                reference_images: [{url: layer.url, name: layer.name || layer.id}]
+                reference_images: refs
             })
         });
         if(!res.ok) throw new Error(await apiErrorText(res));
         const task = await res.json();
         const taskId = task.task_id;
         if(!taskId) throw new Error(tr('smart.splitLayerGenerateFailed'));
-        const deadline = Date.now() + 20 * 60 * 1000;
-        let outUrl = '';
-        while(Date.now() < deadline){
-            await new Promise(r => setTimeout(r, 2500));
-            const poll = await fetch(`/api/canvas-image-tasks/${encodeURIComponent(taskId)}`);
-            if(!poll.ok) throw new Error(`HTTP ${poll.status}`);
-            const t = await poll.json();
-            if(t.status === 'succeeded'){
-                const urls = resultMediaUrls(t.result).map(item => typeof item === 'string' ? item : item?.url).filter(Boolean);
-                if(!urls.length) throw new Error(tr('smart.splitLayerGenerateFailed'));
-                outUrl = urls[0];
-                break;
+        taskSubmitted = true;
+        const livePending = pendingNode ? liveSmartNode(pendingNode) : null;
+        if(livePending){
+            livePending.pendingTasks = [{taskId, kind:'image', providerId, model}];
+            livePending.pending = 1;
+            livePending.running = false;
+            livePending.runStartedAt = nowMs();
+            render();
+            scheduleSave();
+            await saveCanvas();
+            await resumeSmartPendingNode(livePending, {run:runLog, runLogStart});
+            // 即梦排队 / 可恢复上游任务：进度卡继续由正常任务链路托管
+            if(livePending.jimengPending || smartRecoverableImageTask(livePending)){
+                scheduleSave();
+                return;
             }
-            if(t.status === 'failed') throw new Error(t.error || tr('smart.splitLayerGenerateFailed'));
         }
+        const outUrl = resultMediaUrls(livePending?.images || [])
+            .map(item => typeof item === 'string' ? item : item?.url).filter(Boolean)[0] || '';
         if(!outUrl) throw new Error(tr('smart.splitLayersTimeout'));
         const img = await splitLayersLoadImage(outUrl);
         const cv = document.createElement('canvas');
@@ -15757,20 +16242,45 @@ async function splitNodeLayerGenerate(node, layer, prompt){
         const dw = Math.max(1, img.naturalWidth * k), dh = Math.max(1, img.naturalHeight * k);
         ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
         const url = await splitLayersUploadCanvas(cv, 'split-layer-edit.png');
-        pushUndo();
         layer.url = url;
         layer.bbox = [0, 0, cw, ch];
         layer.box = {x: 0, y: 0, w: cw, h: ch};
         layer.edit = {tx: 0, ty: 0, scale: 1, sx: 1, sy: 1, rotate: 0, opacity: Number(e.opacity ?? 1)};
         layer.editInit = {...layer.edit};
         delete layer._alpha;
+        delete layer._previewUrl;
+        delete layer._previewFor;
         splitNodeSelection.set(node.id, layer.id);
+        // 生图卡片保留在画布上（普通生图结果的同款卡片）；图层已替换回拆分卡片
+        if(pendingNode && nodes.some(n => n.id === pendingNode.id)){
+            pendingNode.title = layer.name || tr('smart.splitLayersLayer');
+        }
         await splitNodeMeasureLayers(node);
+        addSmartGenerationLog({run:runLog, outputs:[outUrl], runMs:nowMs() - runLogStart});
         render();
         scheduleSave();
         toast(tr('smart.splitLayerGenerated'));
     }catch(err){
+        const livePending = pendingNode ? liveSmartNode(pendingNode) : null;
+        if(livePending && !livePending.jimengPending && !smartRecoverableImageTask(livePending)
+            && !livePending.runError && !(livePending.images || []).length){
+            livePending.pending = 0;
+            livePending.running = false;
+            livePending.runError = {message: String(err?.message || err || tr('smart.splitLayerGenerateFailed')).slice(0, 400), at: nowMs()};
+            livePending.runFinishedAt = nowMs();
+        }
+        if(!taskSubmitted){
+            addSmartGenerationLog({run:runLog, outputs:[], runMs:nowMs() - runLogStart, error:err?.message || String(err)});
+        }
+        render();
+        scheduleSave();
         toast(err?.message || String(err));
+    }finally{
+        delete node._splitLayerBusy;
+        const liveNode = liveSmartNode(node);
+        if(liveNode && liveNode !== node) delete liveNode._splitLayerBusy;
+        delete layer._genBusy;
+        syncRunButtonState();
     }
 }
 
@@ -15897,8 +16407,10 @@ async function splitNodeRun(node){
     if(!node || node.splitStatus === 'running') return;
     const src = splitNodeInputImage(node);
     if(!src){ toast(tr('smart.splitNodeNeedInput')); return; }
-    const nb3 = splitLayersNb3Pick();
-    if(!nb3){ toast(tr('smart.splitLayersNoProvider')); return; }
+    // 拆分节点卡片：沿用该节点 composer 里选的 (通道, 模型)；未改过默认 nano-banana-3。
+    // nb3 模型才走一请求多层，其他模型走老拆分链路（analyze→逐层提取）。
+    const cfg = splitLayersResolveRunConfig(smartSettingsForNode(node));
+    if(!cfg.image_provider_id || !cfg.image_model){ toast(tr('smart.splitLayersNoProvider')); return; }
     node.splitStatus = 'running';
     node.splitProgressText = tr('smart.splitLayersAnalyzing');
     node.splitProgressRatio = 0.05;
@@ -15913,11 +16425,11 @@ async function splitNodeRun(node){
             headers:{'Content-Type':'application/json'},
             body:JSON.stringify({
                 image_url: src.url,
-                provider_id: '',
-                model: '',
-                image_provider_id: nb3.provider_id,
-                image_model: nb3.model,
-                engine:'nb3',
+                provider_id: cfg.provider_id,
+                model: cfg.model,
+                image_provider_id: cfg.image_provider_id,
+                image_model: cfg.image_model,
+                engine: cfg.engine,
                 layer_count: layerCount,
                 mode:'model',
                 erase_text:false,
@@ -16026,6 +16538,7 @@ function openSplitNodeLayerEditor(node){
     if(splitLayersState.pollTimer){ clearTimeout(splitLayersState.pollTimer); splitLayersState.pollTimer = null; }
     splitLayersBindOnce();
     modal.classList.add('open');
+    mountSplitLayersParams(true);
     const sub = splitLayersEl('splitLayersSubtitle');
     if(sub) sub.textContent = node.title || tr('smart.splitNodeTitle');
     splitLayersRenderList();
@@ -16040,11 +16553,13 @@ function openSplitNodeLayerEditor(node){
     splitLayersState.ready = true;
     splitLayersState.targetLayers = splitNodeLayerCount(node);
     splitLayersState.recordMeta = node.splitResult.meta || null;
+    splitLayersState.layers.forEach(layer => { delete layer._generating; delete layer._genBusy; });
     splitLayersRenderList();
     splitLayersRenderBoard();
     splitLayersSetBusy(false);
     splitLayersSetProgress(false);
     splitLayersSetStatus(tr('smart.splitLayersReady'), '');
+    splitLayersSyncHeadActions();
 }
 
 // 面板关窗时把最终结果写回节点（排序/显隐/变换/文字改动都要带回画布上的合并图）
@@ -16180,6 +16695,11 @@ function splitLayersFail(message, detail){
 
 async function splitLayersCreateTask(){
     const pick = splitLayersPickProviders();
+    const cfg = splitLayersResolveRunConfig({
+        ...settings,
+        provider_id: pick.image_provider_id || settings.provider_id,
+        model: pick.image_model || settings.model
+    });
     if(!pick.provider_id && !pick.image_provider_id){
         splitLayersFail(tr('smart.splitLayersNoProvider'));
         return;
@@ -16192,10 +16712,10 @@ async function splitLayersCreateTask(){
                 image_url: splitLayersState.source,
                 provider_id: pick.provider_id,
                 model: pick.model,
-                image_provider_id: pick.image_provider_id,
-                image_model: pick.image_model,
+                image_provider_id: cfg.image_provider_id,
+                image_model: cfg.image_model,
                 // nb3：一次请求出 N 层（2026-12-14 老板口径）。层数由用户选，提示词后端按层数拼。
-                engine: splitLayersState.engine || 'auto',
+                engine: cfg.engine,
                 layer_count: splitLayersState.targetLayers || SPLIT_LAYERS_MIN_LAYERS,
                 // 🚨 mode:'model'（2026-10-10 老板定）= **生图路线**，就是他给的原始方法：
                 //   把**整幅原图**交给图像模型 -> 每个元素单独生成一张**全画幅透明 PNG**
@@ -16293,9 +16813,11 @@ async function splitLayersApplyResult(result){
     const stats = result?.stats || {};
     // 不再往 Photopea 里灌图层：默认视图就是自研画板，渲染是同步的，没有等待外部站点的环节
     splitLayersState.ready = true;
+    splitLayersState.selectedCanvasIds = [];
     // 层是整幅画布透明 PNG：先量出各层真实内容盒，控制点才会贴着内容、命中测试才有掩膜
     try{ await splitLayersMeasureAll(); }catch(e){ /* 量不出来就退回整幅画布盒子 */ }
     splitLayersRenderBoard();
+    splitLayersSyncHeadActions();
     splitLayersSetProgress(false);
     splitLayersSetBusy(false);
     // 状态栏一次写到位：层数构成 + 还原度。原先这里写了两遍 SetStatus，第二遍直接把
@@ -16401,10 +16923,12 @@ function splitLayersRestoreRecord(rec){
     splitLayersWriteTarget(st.targetLayers);
     st.recordMeta = rec.meta || null;
     st.ready = true;
+    st.layers.forEach(layer => { delete layer._generating; delete layer._genBusy; });
     splitLayersRenderList();
     splitLayersRenderBoard();
     splitLayersSetProgress(false);
     splitLayersSetBusy(false);
+    splitLayersSyncHeadActions();
     const meta = st.recordMeta || {};
     const hint = [
         splitLayersFidelityText(meta.reconstruction, meta.redraw),
@@ -37905,7 +38429,8 @@ document.getElementById('imageSplitLayersBtn')?.addEventListener('click', event 
     if(!nodeId){ toast(tr('smart.splitLayersNeedImage')); return; }
     const index = Number(previewNavState?.index ?? selectedImage?.index ?? 0) || 0;
     closeImageEditor();
-    openSplitLayersEditor(nodeId, index);
+    const node = nodes.find(n => n.id === nodeId);
+    attachSplitNodeToImage(node, index);
 });
 imageEditModal.addEventListener('pointerdown', event => {
     event.stopPropagation();

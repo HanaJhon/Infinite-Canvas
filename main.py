@@ -2029,6 +2029,7 @@ def _auth_user_payload(user: dict) -> dict:
         "credits": round(float(user.get("credits") or 0), 4),
         "email": user.get("email") or "",
         "phone": user.get("phone") or "",
+        "tour_done": bool(user.get("tour_done")),
     }
 
 
@@ -2223,6 +2224,20 @@ async def auth_logout(request: Request):
 @app.get("/api/auth/me")
 async def auth_me(request: Request):
     return {"user": _auth_user_payload(_current_user_or_401(request))}
+
+
+@app.post("/api/auth/tour/claim")
+async def auth_tour_claim(request: Request, payload: dict = Body(default={})):
+    """新手引导一次性占用：每个账号全局只触发一次，服务端持久化。
+
+    返回 show=True 表示该账号首次触发（调用方展示引导）；已触发过返回 False。
+    带 reset=True 仅给 ?tour=reset 调试参数用。
+    """
+    me = _current_user_or_401(request)
+    if (payload or {}).get("reset"):
+        _auth_store.update_user(me["id"], {"tour_done": False, "tour_done_at": 0})
+    show = _auth_store.claim_tour_done(me["id"])
+    return {"ok": True, "show": bool(show), "uid": me["id"], "tour_done": True}
 
 
 @app.get("/api/auth/users")
@@ -17304,7 +17319,7 @@ async def generate_runninghub_video(payload, provider):
         return {"videos": local_urls, "task_id": task_id, "raw": result}
 
 async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly",
-                        aspect_ratio="", resolution="", output_format="", advanced=None):
+                        aspect_ratio="", resolution="", output_format="", advanced=None, progress_cb=None):
     # advanced: gpt-image 系的高级参数（background / moderation / complexity / output_compression），
     # 不含这几样或不是 gpt 模型时会被 grsai_gpt_advanced_params 整个丢掉
     provider = get_api_provider(provider_id)
@@ -17450,7 +17465,8 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 _grsai_has_image = False
             if _grsai_task_id and not _grsai_has_image:
                 _grsai_submit_s = time.monotonic() - _grsai_t0
-                _grsai_raw = await wait_for_grsai_image_task(client, provider, grsai_url, _grsai_task_id, model)
+                _grsai_raw = await wait_for_grsai_image_task(client, provider, grsai_url, _grsai_task_id, model,
+                                                              progress_cb=progress_cb)
                 print("[grsai] 提交 %.1fs，等待出图 %.1fs（含轮询间隔）" % (
                     _grsai_submit_s, time.monotonic() - _grsai_t0 - _grsai_submit_s))
                 return extract_image(_grsai_raw), _grsai_raw
@@ -21598,7 +21614,7 @@ async def image_mask_prepare(payload: ImageMaskPrepareRequest):
     return {"ok": True, **data}
 
 
-async def build_online_image_result(payload: OnlineImageRequest):
+async def build_online_image_result(payload: OnlineImageRequest, progress_cb=None):
     provider = get_api_provider(payload.provider_id)
     default_model = (provider.get("image_models") or [IMAGE_MODEL])[0]
     model = selected_model(payload.model, default_model)
@@ -21643,6 +21659,7 @@ async def build_online_image_result(payload: OnlineImageRequest):
                         request_aspect, payload.resolution, payload.output_format,
                         {"background": payload.background, "moderation": payload.moderation,
                          "complexity": payload.complexity, "output_compression": payload.output_compression},
+                        progress_cb=progress_cb,
                     )
                     break
                 except httpx.HTTPStatusError:
@@ -22267,8 +22284,18 @@ async def run_canvas_image_task(task_id: str, payload: OnlineImageRequest):
         if task_id in CANVAS_TASKS:
             CANVAS_TASKS[task_id]["status"] = "running"
             CANVAS_TASKS[task_id]["updated_at"] = time.time()
+    def _task_progress(percent, _raw=None):
+        try:
+            value = max(1, min(99, int(round(float(percent)))))
+        except (TypeError, ValueError):
+            return
+        with CANVAS_TASK_LOCK:
+            task = CANVAS_TASKS.get(task_id)
+            if task is not None and task.get("status") in {"queued", "running"}:
+                task["progress"] = value
+                task["updated_at"] = time.time()
     try:
-        result = await build_online_image_result(payload)
+        result = await build_online_image_result(payload, progress_cb=_task_progress)
         _failed = isinstance(result, dict) and str(result.get("status") or "").lower() == "failed"
         with CANVAS_TASK_LOCK:
             CANVAS_TASKS[task_id].update({
@@ -22427,6 +22454,7 @@ async def create_canvas_image_task(payload: OnlineImageRequest):
             "id": task_id,
             "type": "online-image",
             "status": "queued",
+            "progress": 0,
             "created_at": time.time(),
             "updated_at": time.time(),
             "result": None,
@@ -22929,7 +22957,28 @@ async def generate_agnes_video(client, payload, provider, base_url, requested_mo
     local_urls = [await save_remote_video_to_output(url) for url in urls]
     return {"videos": local_urls, "task_id": task_id or video_id, "video_id": video_id or None, "raw": result}
 
-async def wait_for_grsai_image_task(client, provider, submit_url, task_id, model):
+def grsai_task_progress_percent(data):
+    """把 Grsai 异步结果里的 progress 归一成 0~100；识别不了返回 None。"""
+    if not isinstance(data, dict):
+        return None
+    raw = data.get("progress")
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        value = float(raw)
+        if 0 < value <= 1:
+            value *= 100.0
+        return max(0.0, min(100.0, value))
+    match = re.search(r"(\d+(?:\.\d+)?)", str(raw))
+    if not match:
+        return None
+    value = float(match.group(1))
+    if "%" not in str(raw) and 0 < value <= 1:
+        value *= 100.0
+    return max(0.0, min(100.0, value))
+
+
+async def wait_for_grsai_image_task(client, provider, submit_url, task_id, model, progress_cb=None):
     """轮询 Grsai 出图结果：`GET /v1/api/result?id=<task_id>`。
 
     间隔从 0.8s 起、最稀 1.5s（官方 web 也是秒级查），不要用 5s 那一档——
@@ -22957,6 +23006,13 @@ async def wait_for_grsai_image_task(client, provider, submit_url, task_id, model
             break
         last = response.json() or {}
         status = str(last.get("status") or "").strip().lower()
+        if progress_cb is not None and status not in {"succeeded", "failed", "violation"}:
+            pct = grsai_task_progress_percent(last)
+            if pct is not None:
+                try:
+                    progress_cb(pct, last)
+                except Exception:
+                    pass
         if status in {"succeeded", "failed", "violation"}:
             break
         if delay < 1.5 and not is_grsai_gpt_image_model_name(model):

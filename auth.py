@@ -145,6 +145,8 @@ class AuthStore:
                 "seq": seq + 1,
                 # 积分余额（2026-11-05 新增）
                 "credits": float(credits or 0),
+                # 新手引导是否已在该账号上触发过（2026-12-15：按账号永久记住，清缓存/换设备也不重弹）
+                "tour_done": False,
             }
             if email:
                 user["email"] = email
@@ -175,6 +177,23 @@ class AuthStore:
                 return None
             self._write_json(self.users_file, data)
             return hit
+
+    def claim_tour_done(self, uid: str) -> bool:
+        """原子占用「新手引导已触发」：首次返回 True，后续（同账号任何设备）永远 False。"""
+        if not uid:
+            return False
+        with self._lock:
+            data = self._read_json(self.users_file, {"users": []})
+            for u in data.get("users", []):
+                if u.get("id") != uid:
+                    continue
+                if u.get("tour_done"):
+                    return False
+                u["tour_done"] = True
+                u["tour_done_at"] = int(time.time())
+                self._write_json(self.users_file, data)
+                return True
+            return False
 
     def delete_user(self, uid: str) -> bool:
         with self._lock:

@@ -16,6 +16,7 @@
     if (window.__icCanvasTour) return;
 
     var LS_KEY = 'ic_canvas_tour_v1';
+    var storeKey = LS_KEY;
     var PARAMS = new URLSearchParams(location.search);
 
     var SEGMENTS = [
@@ -352,14 +353,34 @@
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;');
     }
+    function loadStoreKey(key) {
+        try { return JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (e) { return {}; }
+    }
+    function saveStoreKey(key, patch) {
+        var cur = loadStoreKey(key);
+        Object.keys(patch || {}).forEach(function (k) { cur[k] = patch[k]; });
+        try { localStorage.setItem(key, JSON.stringify(cur)); } catch (e) {}
+        return cur;
+    }
+    function removeStoreKey(key) {
+        try { localStorage.removeItem(key); } catch (e) {}
+    }
     function loadStore() {
-        try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}') || {}; } catch (e) { return {}; }
+        return loadStoreKey(storeKey);
     }
     function saveStore(patch) {
-        var cur = loadStore();
-        Object.keys(patch || {}).forEach(function (k) { cur[k] = patch[k]; });
-        try { localStorage.setItem(LS_KEY, JSON.stringify(cur)); } catch (e) {}
-        return cur;
+        return saveStoreKey(storeKey, patch);
+    }
+    // 新手引导按账号只触发一次：服务端原子占用（users.json 里 tour_done），
+    // 清缓存/换设备/重新登录都不会重弹；本地只做缓存和旧数据迁移。
+    function claimTourServer(reset) {
+        if (typeof fetch !== 'function') return Promise.resolve(null);
+        return fetch('/api/auth/tour/claim', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reset: !!reset })
+        }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
     }
     function curSeg() { return SEGMENTS[state.seg] || null; }
     function curStep() {
@@ -500,7 +521,7 @@
             if (ev.target.closest('[data-hub-restart]')) {
                 ev.preventDefault(); ev.stopPropagation();
                 hideHubPop();
-                try { localStorage.removeItem(LS_KEY); } catch (e) {}
+                removeStoreKey(storeKey);
                 startAt(0);
                 return;
             }
@@ -1112,6 +1133,7 @@
     }
 
     function finish() {
+        claimTourServer(false);
         saveStore({ completed: true, done: {} });
         stop('finish');
     }
@@ -1203,15 +1225,42 @@
 
     function autoStart() {
         if (PARAMS.get('tour') === 'off') return;
-        if (PARAMS.get('tour') === 'reset') {
-            try { localStorage.removeItem(LS_KEY); } catch (e) {}
-        }
+        var reset = PARAMS.get('tour') === 'reset';
         var force = PARAMS.get('tour') === 'force';
-        var store = loadStore();
-        if (!force && store.completed) return;
-        // 等画布首帧、面板就位再开始，避免高亮位置为 0；
-        // 首次使用还会弹「先花 30 秒认识一下你」偏好弹窗，等它关掉再开始，两条引导不打架。
-        setTimeout(function () { waitProfileThenStart(force ? 0 : 1); }, force ? 600 : 1500);
+        if (reset) removeStoreKey(LS_KEY);
+        var legacy = reset ? {} : loadStoreKey(LS_KEY);
+        var legacyCompleted = !!legacy.completed;
+        claimTourServer(reset).then(function (res) {
+            if (PARAMS.get('tour') === 'off') return;
+            var uid = res && res.uid ? String(res.uid) : '';
+            if (uid) {
+                storeKey = LS_KEY + ':' + uid;
+                try {
+                    var hasOwn = localStorage.getItem(storeKey) != null;
+                    // 旧版只有全局 localStorage 记录：迁给当前账号，并删掉旧 key，避免换账号被误跳过
+                    if (!reset && !force && !hasOwn && legacyCompleted) {
+                        saveStore({ completed: true, done: {} });
+                        removeStoreKey(LS_KEY);
+                    }
+                } catch (e) {}
+            }
+            if (reset && uid) removeStoreKey(storeKey);
+            if (force) {
+                saveStore({ completed: true, done: {} });
+                setTimeout(function () { waitProfileThenStart(0); }, 600);
+                return;
+            }
+            if (loadStore().completed) return;
+            if (res && res.show === false) {
+                saveStore({ completed: true, done: {} });
+                return;
+            }
+            // 首次触发即记完成：即使中途关掉/清缓存/换设备，也不再重复弹出
+            saveStore({ completed: true, done: {} });
+            // 等画布首帧、面板就位再开始，避免高亮位置为 0；
+            // 首次使用还会弹「先花 30 秒认识一下你」偏好弹窗，等它关掉再开始，两条引导不打架。
+            setTimeout(function () { waitProfileThenStart(1); }, 1500);
+        });
     }
 
     function profileModalOpen() {
@@ -1245,7 +1294,7 @@
     window.icCanvasTour = {
         start: startAt,
         restart: function () {
-            try { localStorage.removeItem(LS_KEY); } catch (e) {}
+            removeStoreKey(storeKey);
             return startAt(0);
         },
         next: next,
