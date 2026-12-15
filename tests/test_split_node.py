@@ -104,20 +104,35 @@ def main():
     require(".split-smart-node .node-head, .split-smart-node .node-hint { display: none !important; }" in css,
             "卡片仍有 head/hint 上下栏")
     require("background: transparent;" in css and ".image-node.split-smart-node" in css, "卡片仍有白底")
-    # 选中图层：图片内容轮廓描边 + 循环滚动光效（2026-12-15 老板要求，替代矩形变换框）
+    # 选中图层：柔和静态描边（2026-12-15 老板：循环光效太强，改柔和；图层只允许选中不允许变换）
     require("split-node-edge-glow" in js, "图层没渲染轮廓光晕容器")
     require('class="split-node-edge"' in js, "图层没渲染轮廓描边")
     require("-webkit-mask-image:url(" in js and "mask-image:url(" in js, "轮廓描边没用图层 alpha 当剪影")
     require(".split-node-layer.sel { outline: none; }" in css, "选中图层仍有矩形 outline")
     require(".split-node-layer.text.sel { outline:" in css, "文字图层丢了选中框")
-    require("@keyframes split-node-edge-run" in css, "轮廓光效没有循环动画")
-    require("animation: split-node-edge-run" in css, "轮廓描边没挂上动画")
+    require("@keyframes split-node-edge-run" not in css and "animation: split-node-edge-run" not in css,
+            "轮廓描边还在循环动画（老板要柔和静态）")
+    require("rgba(59, 130, 246, .28)" in css, "选中描边不是柔和单色")
     require(".split-node-layer.sel .split-node-edge-glow { opacity: 1; }" in css, "只有选中图层才该亮起轮廓")
     require("mask-size: 100% 100%;" in css, "轮廓剪影没跟图层对齐")
     for key in ["splitNodeExpand", "splitNodeMove", "splitNodeUndo", "splitNodeRedo",
                 "splitLayerPromptPh", "splitLayerRun", "splitLayerEdit", "splitLayerGenerating",
                 "splitNodeExpanded", "toastRedone"]:
         require('"smart.%s": { zh: ' % key in i18n, "缺 i18n 键 smart.%s" % key)
+
+    # 10) 2026-12-15 追加：图层只允许选中（无变换控件）+ 跟随光标预览窗 + 点外部取消选中
+    # 只断言节点卡片渲染函数里没有手柄（完整面板 splitLayersRenderBoard 里的手柄是另一套，保留）
+    node_board_fn = js[js.index("function splitNodeBoardHtml("):js.index("function splitNodeFitBoard(")]
+    require("data-split-handle" not in node_board_fn, "节点卡片图层仍在渲染变换手柄")
+    require("data-split-card-resize=" in js, "卡片等比缩放热区被误删")
+    require(".split-node-handle {" in css and "display: none" in css, "图层变换手柄样式没禁用")
+    require("function splitNodeGetHoverPreview(" in js and "split-node-hover-preview" in css,
+            "缺跟随光标的图层预览悬浮窗")
+    require("pointer-events: none" in css and ".split-node-hover-preview" in css, "预览窗没设 pointer-events:none")
+    require("function splitNodeShowHoverPreview(" in js and "function splitNodeHideHoverPreview(" in js,
+            "缺预览窗显示/隐藏逻辑")
+    require("cardEl?.addEventListener('pointerleave'" in js, "光标离开卡片没隐藏预览窗")
+    require("splitNodeSelection.clear()" in js, "点卡片以外没清图层选中态")
 
     # 9) 2026-12-15：右上角三件套 / 拆分前后区分 / 完成态只留居中「图层展开」/ 上传节点式提示词栏 / 顶部功能区
     require("function splitNodeToolbarHtml(" in js, "缺顶部功能区（图3）")

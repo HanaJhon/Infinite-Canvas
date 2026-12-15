@@ -2261,6 +2261,15 @@ function playGenerationCompleteSound(){
 function selectedNode(){ return nodes.find(n => n.id === selectedId) || null; }
 function clearSelection(){
     savePromptDraftForCurrent();
+    // 点击卡片以外：清掉拆分图层的选中态与跟随预览，恢复无光效静默态
+    splitNodeSelection.forEach((layerId, nodeId) => {
+        if(!layerId) return;
+        const node = nodes.find(n => n.id === nodeId);
+        if(!node) return;
+        node._splitComposerLayer = '';
+    });
+    splitNodeSelection.clear();
+    splitNodeHideHoverPreview();
     selectedId = '';
     selectedIds = [];
     selectedImage = {nodeId:'', index:-1};
@@ -15490,15 +15499,67 @@ function splitNodeBodyHtml(node){
     return `<div class="split-node-stage is-idle">${splitNodeStateBadgeHtml(node)}<img class="split-node-source" src="${escapeHtml(src.url)}" alt=""></div>`;
 }
 
-/* ---------- 卡片内图层：直接渲染各层 DOM，选中即可变换（位置/大小/角度） ---------- */
+/* ---------- 卡片内图层：只渲染、只选中，不做变换（卡片本身仍可等比缩放） ---------- */
 const SPLIT_NODE_RESIZE_DIRS = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const splitNodeSelection = new Map();
-let splitNodeDrag = null;
-let splitNodeDragBound = false;
 
 function splitNodeResizeHandlesHtml(){
     return SPLIT_NODE_RESIZE_DIRS
         .map(dir => `<div class="split-card-resize ${dir}" data-split-card-resize="${dir}"></div>`).join('');
+}
+
+// 跟随光标的图层预览悬浮窗（pointer-events:none，不挡画布点击/滚轮）
+let splitNodeHoverPreview = null;
+function splitNodeGetHoverPreview(){
+    if(splitNodeHoverPreview) return splitNodeHoverPreview;
+    const el = document.createElement('div');
+    el.id = 'splitNodeHoverPreview';
+    el.className = 'split-node-hover-preview';
+    el.innerHTML = '<div class="snhp-name"></div><div class="snhp-body"><img alt=""></div>';
+    document.body.appendChild(el);
+    splitNodeHoverPreview = el;
+    return el;
+}
+function splitNodeHideHoverPreview(){
+    if(splitNodeHoverPreview) splitNodeHoverPreview.classList.remove('show');
+}
+// 裁出该层真实内容作为预览图（本地 canvas，不上传），结果缓存到 layer._previewUrl
+function splitNodeLayerPreviewUrl(layer, cw, ch){
+    if(!layer?.url) return Promise.resolve('');
+    if(layer._previewUrl) return Promise.resolve(layer._previewUrl);
+    return splitLayersLoadImage(layer.url).then(img => {
+        const b = layer.box || {x:0, y:0, w:cw, h:ch};
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(b.w));
+        cv.height = Math.max(1, Math.round(b.h));
+        cv.getContext('2d').drawImage(img, -b.x, -b.y);
+        layer._previewUrl = cv.toDataURL('image/png');
+        return layer._previewUrl;
+    }).catch(() => '');
+}
+async function splitNodeShowHoverPreview(node, layer, clientX, clientY){
+    const el = splitNodeGetHoverPreview();
+    const cardEl = world.querySelector(`.image-node[data-id="${CSS.escape(node.id)}"]`);
+    if(!cardEl) return;
+    const rect = cardEl.getBoundingClientRect();
+    const w = Math.max(160, Math.round(rect.width));
+    const h = Math.max(120, Math.round(rect.height));
+    const nameEl = el.querySelector('.snhp-name');
+    if(nameEl) nameEl.textContent = layer.name || tr('smart.splitLayersLayer');
+    const cw = Math.max(1, Number(node.splitResult?.canvas?.width) || 1);
+    const ch = Math.max(1, Number(node.splitResult?.canvas?.height) || 1);
+    const url = await splitNodeLayerPreviewUrl(layer, cw, ch);
+    const img = el.querySelector('img');
+    if(img && url && img.getAttribute('src') !== url) img.src = url;
+    let left = clientX + 20;
+    let top = clientY - h / 2;
+    left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+    top = Math.max(8, Math.min(top, window.innerHeight - h - 48));
+    el.style.width = `${w}px`;
+    el.style.height = `${h + 36}px`;
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.classList.add('show');
 }
 
 function splitNodeEnsureLayer(layer, cw, ch){
@@ -15543,14 +15604,11 @@ function splitNodeBoardHtml(node){
             inner = `<span class="split-node-edge-glow"${edgeGeom}><span class="split-node-edge" style="${edgeMask}"></span></span>`
                 + `<img src="${escapeAttr(layer.url)}" alt="" draggable="false"${imgStyle}>`;
         }
-        const handles = SPLIT_LAYERS_HANDLES.map(h =>
-            `<i class="split-node-handle ${h}" data-split-handle="${h}"></i>`).join('')
-            + '<i class="split-node-handle rot" data-split-handle="rot"></i>';
         const cls = `split-node-layer${textNode ? ' text' : ''}${layer.hidden ? ' off' : ''}${layer.id === selId ? ' sel' : ''}`;
         const style = `left:${layer.box.x}px;top:${layer.box.y}px;width:${layer.box.w}px;height:${layer.box.h}px;`
             + `transform:${splitLayersTransformCss(layer.edit)};`
             + `opacity:${Math.max(0, Math.min(1, Number(layer.edit.opacity ?? 1)))}`;
-        return `<div class="${cls}" data-split-layer-id="${escapeAttr(layer.id)}" style="${style}">${inner}${handles}</div>`;
+        return `<div class="${cls}" data-split-layer-id="${escapeAttr(layer.id)}" style="${style}">${inner}</div>`;
     }).join('');
     return `<div class="split-node-board" data-split-node-board="${escapeAttr(node.id)}" style="width:${cw}px;height:${ch}px">${body}</div>`;
 }
@@ -15597,7 +15655,7 @@ async function splitNodeMeasureLayers(node){
         }
     }
     if(!changed) return;
-    if(splitNodeDrag || live.splitStatus !== 'done'){ scheduleSave(); return; }
+    if(live.splitStatus !== 'done'){ scheduleSave(); return; }
     render();
     scheduleSave();
 }
@@ -15644,44 +15702,6 @@ function splitNodeHitLayer(node, boardEl, clientX, clientY){
         }
     }
     return null;
-}
-
-function splitNodeOnDragMove(event){
-    if(!splitNodeDrag) return;
-    const d = splitNodeDrag;
-    const node = nodes.find(n => n.id === d.nodeId);
-    if(!node || !node.splitResult?.layers){ splitNodeDrag = null; return; }
-    const layer = node.splitResult.layers.find(l => l.id === d.layerId);
-    const el = world.querySelector(`.image-node[data-id="${CSS.escape(node.id)}"]`);
-    const boardEl = el?.querySelector('.split-node-board');
-    if(!layer || !layer.edit || !boardEl) return;
-    const e = layer.edit;
-    const point = splitNodeBoardPoint(boardEl, node, event.clientX, event.clientY);
-    if(d.mode === 'move'){
-        e.tx = d.edit.tx + (point.x - d.startPoint.x);
-        e.ty = d.edit.ty + (point.y - d.startPoint.y);
-    }else if(d.mode === 'rot'){
-        const angle = Math.atan2(point.y - d.center.y, point.x - d.center.x) * 180 / Math.PI;
-        e.rotate = Math.round((d.edit.rotate + (angle - d.startAngle)) * 10) / 10;
-    }else if(d.mode === 'n' || d.mode === 'e' || d.mode === 's' || d.mode === 'w'){
-        const rad = (Number(d.edit.rotate) || 0) * Math.PI / 180;
-        const axis = d.mode === 'e' || d.mode === 'w'
-            ? {x:Math.cos(rad), y:Math.sin(rad)}
-            : {x:-Math.sin(rad), y:Math.cos(rad)};
-        const proj = (p) => (p.x - d.center.x) * axis.x + (p.y - d.center.y) * axis.y;
-        const base = d.axisProj || 1;
-        const k = Math.max(0.05, Math.min(20, Math.abs(proj(point)) / Math.abs(base)));
-        if(d.mode === 'e' || d.mode === 'w') e.sx = Math.max(0.05, Math.min(20, d.edit.sx * k));
-        else e.sy = Math.max(0.05, Math.min(20, d.edit.sy * k));
-    }else{
-        const dist = Math.hypot(point.x - d.center.x, point.y - d.center.y);
-        e.scale = Math.max(0.05, Math.min(20, d.edit.scale * (dist / d.startDist)));
-    }
-    const layerEl = boardEl.querySelector(`.split-node-layer[data-split-layer-id="${CSS.escape(layer.id)}"]`);
-    if(layerEl){
-        layerEl.style.transform = splitLayersTransformCss(layer.edit);
-        layerEl.style.opacity = String(Math.max(0, Math.min(1, Number(layer.edit.opacity ?? 1))));
-    }
 }
 
 // 单层图生图：结果按该层当前的框／角度／位置重新合成回「整幅画布透明层」，
@@ -15811,35 +15831,12 @@ async function splitNodeExpandLayers(node){
     }
 }
 
-function splitNodeOnDragEnd(){
-    if(!splitNodeDrag) return;
-    splitNodeDrag = null;
-    commitPendingUndo();
-    scheduleSave();
-}
-
 function splitNodeBindBoard(boardEl, node){
     if(!boardEl || boardEl.__splitBound) return;
     boardEl.__splitBound = true;
-    if(!splitNodeDragBound){
-        splitNodeDragBound = true;
-        document.addEventListener('pointermove', splitNodeOnDragMove);
-        document.addEventListener('pointerup', splitNodeOnDragEnd);
-        document.addEventListener('pointercancel', splitNodeOnDragEnd);
-    }
     boardEl.addEventListener('pointerdown', event => {
         if(event.button !== 0) return;
-        const handleEl = event.target.closest?.('.split-node-handle');
-        let layer = null;
-        let mode = 'move';
-        if(handleEl){
-            mode = handleEl.getAttribute('data-split-handle') || 'move';
-            const layerEl = handleEl.closest('.split-node-layer');
-            const layerId = layerEl?.getAttribute('data-split-layer-id') || '';
-            layer = (node.splitResult?.layers || []).find(l => l.id === layerId) || null;
-        }else{
-            layer = splitNodeHitLayer(node, boardEl, event.clientX, event.clientY);
-        }
+        const layer = splitNodeHitLayer(node, boardEl, event.clientX, event.clientY);
         if(!layer){
             if(splitNodeSelection.get(node.id)){
                 splitNodeSelection.set(node.id, '');
@@ -15849,9 +15846,6 @@ function splitNodeBindBoard(boardEl, node){
             }
             return;
         }
-        const cw = Math.max(1, Number(node.splitResult?.canvas?.width) || 1);
-        const ch = Math.max(1, Number(node.splitResult?.canvas?.height) || 1);
-        splitNodeEnsureLayer(layer, cw, ch);
         if(splitNodeSelection.get(node.id) !== layer.id){
             splitNodeSelection.set(node.id, layer.id);
             boardEl.querySelectorAll('.split-node-layer.sel').forEach(x => x.classList.remove('sel'));
@@ -15861,25 +15855,17 @@ function splitNodeBindBoard(boardEl, node){
         }
         event.preventDefault();
         event.stopPropagation();
-        capturePendingUndo();
-        const point = splitNodeBoardPoint(boardEl, node, event.clientX, event.clientY);
-        const center = {x:layer.box.x + layer.box.w / 2 + (Number(layer.edit.tx) || 0), y:layer.box.y + layer.box.h / 2 + (Number(layer.edit.ty) || 0)};
-        const rad = (Number(layer.edit.rotate) || 0) * Math.PI / 180;
-        const axis = (mode === 'e' || mode === 'w')
-            ? {x:Math.cos(rad), y:Math.sin(rad)}
-            : {x:-Math.sin(rad), y:Math.cos(rad)};
-        splitNodeDrag = {
-            nodeId: node.id,
-            layerId: layer.id,
-            mode,
-            startPoint: point,
-            center,
-            edit: {...layer.edit},
-            startAngle: Math.atan2(point.y - center.y, point.x - center.x) * 180 / Math.PI,
-            startDist: Math.hypot(point.x - center.x, point.y - center.y) || 1,
-            axisProj: (point.x - center.x) * axis.x + (point.y - center.y) * axis.y || 1
-        };
+        splitNodeShowHoverPreview(node, layer, event.clientX, event.clientY);
     });
+    // 光标在卡片内移动：跟随显示预览；离开卡片：消失
+    const cardEl = boardEl.closest('.image-node');
+    cardEl?.addEventListener('pointermove', event => {
+        if(!splitNodeSelection.get(node.id)){ splitNodeHideHoverPreview(); return; }
+        const layer = splitNodeHitLayer(node, boardEl, event.clientX, event.clientY);
+        if(layer) splitNodeShowHoverPreview(node, layer, event.clientX, event.clientY);
+        else splitNodeHideHoverPreview();
+    });
+    cardEl?.addEventListener('pointerleave', () => splitNodeHideHoverPreview());
 }
 
 // 合并图：直接复用面板的合成实现（只有一份变换逻辑），临时借用面板 state，画完立刻还原。
