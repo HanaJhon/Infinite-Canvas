@@ -27,6 +27,7 @@ const promptInput = document.getElementById('promptInput');
 const promptProcessingOverlay = document.getElementById('promptProcessingOverlay');
 const mentionPicker = document.getElementById('mentionPicker');
 const mentionPreview = document.getElementById('mentionPreview');
+const composerSkillChips = document.getElementById('composerSkillChips');
 const engineSelect = document.getElementById('engineSelect');
 const dynamicParams = document.getElementById('dynamicParams');
 const runBtn = document.getElementById('runBtn');
@@ -27066,7 +27067,8 @@ async function resolvePromptWithLlmIfNeeded(prompt, refs, node, runSettings=sett
                 model,
                 provider,
                 ms_model: provider === 'modelscope' ? model : '',
-                system_prompt: systemPrompt
+                system_prompt: systemPrompt,
+                enabled_skills: composerEnabledSkillIds()
             })
         }).then(async r => {
             if(!r.ok) throw new Error(await apiErrorText(r));
@@ -30725,7 +30727,7 @@ let agentSaveTimer = null;
 let agentState = null;
 let agentMentionIdx = -1;
 function agentDefaultState(){
-    return {skills:[], activeStyle:null, attachments:[], documents:[], nodeRefs:[], messages:[], conversations:[], activeConversationId:'', chatProvider:'', chatModel:'', genProvider:'', genModel:'', genRatio:'square', genResolution:'4k', genCount:'auto', genQuality:'high', autoContext:true, devMode:true, thinkingMode:true, reasoningEffort:'auto'};
+    return {skills:[], enabledSkills:[], activeStyle:null, attachments:[], documents:[], nodeRefs:[], messages:[], conversations:[], activeConversationId:'', chatProvider:'', chatModel:'', genProvider:'', genModel:'', genRatio:'square', genResolution:'4k', genCount:'auto', genQuality:'high', autoContext:true, devMode:true, thinkingMode:true, reasoningEffort:'auto'};
 }
 // 🚨 模型经常把 options 写成字符串数组（["方向1：温馨居家", …]）。渲染层要 opt.label/opt.value，
 //    字符串会渲染成一排**空白按钮**（点了还没值）。这里统一归一化成 {label,value}，去空、截 6 个。
@@ -30954,6 +30956,8 @@ async function agentPullServerState(){
     agentState.activeConversationId = keepId;
     const conv = merged.find(c => c.id === keepId);
     agentState.messages = conv ? (conv.messages || []).slice(-AGENT_MSG_MAX) : [];
+    agentState.enabledSkills = conv && Array.isArray(conv.enabledSkills) ? conv.enabledSkills.slice() : [];
+    renderAgentAttachments();
     renderAgentMessages();
     renderAgentChatList();
     saveAgentState();
@@ -30990,6 +30994,7 @@ function loadAgentState(){
     }
     delete agentState.skill;
     if(!Array.isArray(agentState.skills)) agentState.skills = [];
+    if(!Array.isArray(agentState.enabledSkills)) agentState.enabledSkills = [];
     /* 风格库挂载（2026-11-02）：只有真拿到参考图 URL 才算生效 ——
        否则「已激活风格」只是界面上的一句话，出图照样跟风格无关。 */
     if(!(agentState.activeStyle && Array.isArray(agentState.activeStyle.urls) && agentState.activeStyle.urls.length)){
@@ -31035,6 +31040,7 @@ function loadAgentState(){
     // 加载当前对话的 messages
     const activeConv = agentState.conversations.find(c => c.id === agentState.activeConversationId);
     agentState.messages = activeConv ? (activeConv.messages || []).slice(-AGENT_MSG_MAX) : [];
+    agentState.enabledSkills = activeConv && Array.isArray(activeConv.enabledSkills) ? activeConv.enabledSkills.slice() : [];
     // 对话抽屉默认态（2026-10-21 老板：「小抽AI 似乎被默认关闭了，没有被默认打开」）。
     // 原来是「有历史就展开、一条都没有就收起」—— 新画布/刚清过上下文时打开只剩一颗胶囊，
     // 老板以为功能被关掉了。改成**默认展开**。
@@ -31222,6 +31228,7 @@ function saveAgentState(){
             if(agentState.activeConversationId && Array.isArray(agentState.conversations)){
                 const conv = agentState.conversations.find(c => c.id === agentState.activeConversationId);
                 if(conv) conv.messages = (agentState.messages || []).slice(-AGENT_MSG_MAX);
+                if(conv) conv.enabledSkills = Array.isArray(agentState.enabledSkills) ? agentState.enabledSkills.slice() : [];
             }
             const data = {...agentState, messages:(agentState.messages || []).slice(-AGENT_MSG_MAX)};
             /* 🚨 覆盖前保护：这一份一条对话都没有、旧的那份却有 → 先把旧的存进备份钥匙。
@@ -32228,8 +32235,9 @@ async function importInspireToCanvas(it){
             inspireAuthor: it.sourceLabel || ''
         };
         try { addManualReferenceToSelectedNode(imgObj); } catch(e){ console.warn('[inspire] 挂参考图失败', e); }
-        const pos = agentFindEmptyPosition(1);
-        const node = createImageNodeAt(pos, [{ ...imgObj }]);
+        const adopted = { ...imgObj };
+        const pos = agentFindEmptyPosition(1, {size: agentImagePlacementSize([adopted])});
+        const node = createImageNodeAt(pos, [adopted]);
         if(node) node.runFinishedAt = nowMs();
         render();
         scheduleSave();
@@ -32799,13 +32807,50 @@ function setAgentSkillFile(file){
     };
     reader.readAsText(file);
 }
+function agentEnabledSkills(){
+    if(!agentState) return [];
+    if(!Array.isArray(agentState.enabledSkills)) agentState.enabledSkills = [];
+    return agentState.enabledSkills;
+}
+function agentEnabledSkillsForLlm(){
+    return agentEnabledSkills()
+        .map(item => typeof item === 'string' ? item : (item?.id || item?.name || ''))
+        .map(id => String(id || '').trim())
+        .filter(Boolean);
+}
+function agentEnabledSkillName(skill){
+    return skill?.title || skill?.name || skill?.id || '';
+}
+function agentSetEnabledSkill(skill){
+    if(!agentState || !skill) return false;
+    const list = agentEnabledSkills();
+    const id = String(skill.id || skill.name || skill.title || '').trim();
+    if(!id) return false;
+    const idx = list.findIndex(item => {
+        if(typeof item === 'string') return item === id || item === skill.name || item === skill.title;
+        return item?.id === id || (skill.name && item?.name === skill.name) || (skill.title && item?.title === skill.title);
+    });
+    if(idx >= 0){
+        list.splice(idx, 1);
+        renderAgentAttachments();
+        saveAgentState();
+        return false;
+    }
+    list.push({id, name:skill.name || '', title:skill.title || skill.name || id, builtin:Boolean(skill.builtin)});
+    renderAgentAttachments();
+    saveAgentState();
+    return true;
+}
 function renderAgentAttachments(){
     if(!agentAttachRow || !agentState) return;
     const skills = Array.isArray(agentState.skills) ? agentState.skills : [];
+    const enabled = agentEnabledSkills();
     // 🚨 图片/文档/节点引用不再是「输入框上方的卡片条」，而是**内嵌在句子里的胶囊**，
     //    这里只负责技能标签，其余交给 syncAgentInlineChips() 与状态对账。
     agentAttachRow.innerHTML = skills.map((skill, i) =>
         `<div class="agent-attach-skill"><i data-lucide="file-text"></i><span class="agent-attach-skill-name">${escapeHtml(skill.name || 'skill.md')}</span><button type="button" data-agent-skill-remove="${i}"><i data-lucide="x"></i></button></div>`
+    ).join('') + enabled.map((skill, i) =>
+        `<div class="agent-attach-skill agent-attach-enabled"><i data-lucide="sparkles"></i><span class="agent-attach-skill-name">Skill：${escapeHtml(agentEnabledSkillName(skill))}</span><button type="button" data-agent-enabled-skill-remove="${i}" title="移除这个 Skill"><i data-lucide="x"></i></button></div>`
     ).join('') + (agentState.activeStyle
         // 风格库挂上来的风格：以胶囊形式留在输入栏上方，点 × 就取消（老板要看得见自己在用什么风格）
         ? `<div class="agent-attach-skill agent-attach-style"><i data-lucide="palette"></i><span class="agent-attach-skill-name">风格：${escapeHtml(agentState.activeStyle.name || '')}</span><span class="agent-attach-style-count">${(agentState.activeStyle.urls || []).length} 张参考图</span><button type="button" data-agent-style-remove="1" title="取消这个风格"><i data-lucide="x"></i></button></div>`
@@ -32825,6 +32870,14 @@ function renderAgentAttachments(){
         btn.onclick = e => {
             e.stopPropagation();
             agentState.skills.splice(Number(btn.dataset.agentSkillRemove) || 0, 1);
+            renderAgentAttachments();
+            saveAgentState();
+        };
+    });
+    agentAttachRow.querySelectorAll('[data-agent-enabled-skill-remove]').forEach(btn => {
+        btn.onclick = e => {
+            e.stopPropagation();
+            agentEnabledSkills().splice(Number(btn.dataset.agentEnabledSkillRemove) || 0, 1);
             renderAgentAttachments();
             saveAgentState();
         };
@@ -32986,6 +33039,23 @@ function agentInputSetText(v){
         if(line) agentInput.appendChild(document.createTextNode(line));
     });
     agentSyncInputEmpty();
+}
+// 删除输入框末尾的 `/query`，保留内嵌附件胶囊（不能整框重写 textContent）
+function agentStripSlashQuery(){
+    if(!agentInput) return;
+    const walker = document.createTreeWalker(agentInput, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while(walker.nextNode()) nodes.push(walker.currentNode);
+    for(let i = nodes.length - 1; i >= 0; i--){
+        const node = nodes[i];
+        const value = node.nodeValue || '';
+        const match = value.match(/(?:^|\s)\/[^\s]*$/);
+        if(!match) continue;
+        node.nodeValue = value.slice(0, match.index).replace(/\s+$/, '');
+        agentSyncInputEmpty();
+        agentInput.dispatchEvent(new Event('input', {bubbles:true}));
+        return;
+    }
 }
 /* 用「带 [图:名称] token 的原文」在**原位置**重建胶囊（编辑历史消息 / 回退重发用）。
    🚨 别再走「先去 token 写纯文本，再让 syncAgentInlineChips 把胶囊补回来」那条路：
@@ -34133,13 +34203,16 @@ function agentNewChat(){
     if(agentState.activeConversationId && Array.isArray(agentState.conversations)){
         const conv = agentState.conversations.find(c => c.id === agentState.activeConversationId);
         if(conv) conv.messages = (agentState.messages || []).slice(-AGENT_MSG_MAX);
+        if(conv) conv.enabledSkills = Array.isArray(agentState.enabledSkills) ? agentState.enabledSkills.slice() : [];
     }
     // 创建新对话（title 留空 = 用首条消息自动生成标题；用户改名后才有值）
-    const newConv = {id:uid('ac'), title:'', messages:[], ts:Date.now()};
+    const newConv = {id:uid('ac'), title:'', messages:[], enabledSkills:[], ts:Date.now()};
     if(!Array.isArray(agentState.conversations)) agentState.conversations = [];
     agentState.conversations.unshift(newConv);
     agentState.activeConversationId = newConv.id;
     agentState.messages = [];
+    agentState.enabledSkills = [];
+    renderAgentAttachments();
     renderAgentMessages();
     saveAgentState();
 }
@@ -34150,10 +34223,13 @@ function agentDeleteChat(){
     if(agentState.conversations.length){
         agentState.activeConversationId = agentState.conversations[0].id;
         agentState.messages = (agentState.conversations[0].messages || []).slice(-AGENT_MSG_MAX);
+        agentState.enabledSkills = Array.isArray(agentState.conversations[0].enabledSkills) ? agentState.conversations[0].enabledSkills.slice() : [];
     } else {
         agentState.activeConversationId = '';
         agentState.messages = [];
+        agentState.enabledSkills = [];
     }
+    renderAgentAttachments();
     renderAgentMessages();
     renderAgentChatList();
     saveAgentState();
@@ -34164,12 +34240,15 @@ function agentSwitchChat(id){
     if(agentState.activeConversationId && Array.isArray(agentState.conversations)){
         const conv = agentState.conversations.find(c => c.id === agentState.activeConversationId);
         if(conv) conv.messages = (agentState.messages || []).slice(-AGENT_MSG_MAX);
+        if(conv) conv.enabledSkills = Array.isArray(agentState.enabledSkills) ? agentState.enabledSkills.slice() : [];
     }
     // 切换
     const target = agentState.conversations.find(c => c.id === id);
     if(!target) return;
     agentState.activeConversationId = id;
     agentState.messages = (target.messages || []).slice(-AGENT_MSG_MAX);
+    agentState.enabledSkills = Array.isArray(target.enabledSkills) ? target.enabledSkills.slice() : [];
+    renderAgentAttachments();
     renderAgentMessages();
     renderAgentChatList();
     saveAgentState();
@@ -35468,9 +35547,9 @@ function agentEnsureAttachmentNodeForMask(userMsg){
     // 画布上已经有同一张图（url 相同）就直接用，别重复落节点
     const hit = (nodes || []).find(n => (n.images || []).some(im => im?.url === imgs[0].url));
     if(hit) return hit;
-    const node = createImageNodeAt(agentFindEmptyPosition(1), []);
+    const adopted = {url: imgs[0].url, name: imgs[0].name || 'attachment.png'};
+    const node = createImageNodeAt(agentFindEmptyPosition(1, {size: agentImagePlacementSize([adopted])}), [adopted]);
     if(!node) return null;
-    node.images = [{url: imgs[0].url, name: imgs[0].name || 'attachment.png'}];
     node.title = String(imgs[0].name || '附件图').replace(/\.[^.]+$/, '') || '附件图';
     render();
     scheduleSave();
@@ -36193,10 +36272,11 @@ async function sendAgentMessage(){
            只清 skills[] 的话，风格参考图还在生成时被带上，用户以为关掉了其实还在用。 */
         if(!skillArg || skillArg === 'off' || skillArg === 'clear' || skillArg === 'exit' || skillArg === '关闭'){
             agentState.skills = [];
+            agentState.enabledSkills = [];
             agentState.activeStyle = null;
             renderAgentAttachments();
             saveAgentState();
-            toast('已清除手动挂载的自定义 Skill 与风格');
+            toast('已清除启用的 Skill 与风格');
             return;
         }
         /* 🚨 必须 await 拉一次：`agentSlashSkillsCache` 只在打开 `/` 面板时才被填，
@@ -36209,11 +36289,17 @@ async function sendAgentMessage(){
             await agentActivateStyleSkill(String(found.id), name);
             return;
         }
-        if(found && found.builtin){
-            toast(`内置 Skill [${name}] 随程序分发，相关时会自动生效，无需安装`);
+        if(!found){
+            toast(`未找到 Skill [${skillArg}]`);
             return;
         }
-        toast(`Skill [${name}] 已激活（所有已安装 Skill 均由系统提示词自动注入）`);
+        const already = agentEnabledSkills().some(item => String(item?.id || item) === String(found.id));
+        if(!already) agentSetEnabledSkill(found);
+        if(found.builtin){
+            toast(`内置 Skill [${name}] 随程序分发，已启用`);
+        } else {
+            toast(`Skill [${name}] 已启用`);
+        }
         return;
     }
     
@@ -36349,6 +36435,7 @@ async function sendAgentMessage(){
             model: chatModel,
             provider: chatProvider,
             ms_model: chatProvider === 'modelscope' ? chatModel : '',
+            enabled_skills: agentEnabledSkillsForLlm(),
             system_prompt: agentSystemPromptWithReference(offSystemPrompt, messageText),
             reasoning_effort: agentReasoningEffortForLlm()
         };
@@ -36596,6 +36683,7 @@ async function sendAgentMessage(){
         model,
         provider,
         ms_model:provider === 'modelscope' ? model : '',
+        enabled_skills: agentEnabledSkillsForLlm(),
         system_prompt: agentSystemPromptWithReference(agentSystemPrompt(bypassThinking, _finalCount.count), messageText),
         reasoning_effort: agentReasoningEffortForLlm()
     };
@@ -36661,25 +36749,66 @@ function agentCenterOnNode(node){
     const rect = nodeRect(node);
     agentCenterOnPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
 }
-function agentFindEmptyPosition(count=1){
-    // A+C 方案：计算空白区域 + 右侧追加（水平排列，顶部对齐）
-    // 注意：必须包含 pending 状态的占位节点，否则并发生成多张图时占位节点会叠在一起
-    const imageNodes = (nodes || []).filter(n => isSmartImageNode(n) && ((n.images || []).some(img => img?.url) || Number(n.pending) > 0));
-    const center = viewportCenter();
-    if(!imageNodes.length) return {x:center.x, y:center.y};
-    // 找到最右边的节点
-    let maxX = -Infinity;
-    let maxXNode = null;
-    imageNodes.forEach(n => {
-        const rect = nodeRect(n);
-        const right = rect.x + rect.width;
-        if(right > maxX){ maxX = right; maxXNode = n; }
-    });
-    if(!maxXNode) return {x:center.x, y:center.y};
-    // 在最右边节点的右侧水平放置新图，顶部对齐，有一点间距
-    const rect = nodeRect(maxXNode);
+function agentFindEmptyPosition(count=1, options={}){
+    // 生图任务卡片（以及其它 Agent 新建卡片）优先落在当前画布视口中心；
+    // 中心被占用时从中心向外找最近的空位，任何情况下都不返回会与画布已有卡片重叠的位置。
+    const size = options.size || agentPendingBoxSize(count, options);
+    const w = Math.max(1, Math.round(Number(size?.w) || 0));
+    const h = Math.max(1, Math.round(Number(size?.h) || 0));
+    const center = options.center || viewportCenter();
     const gap = 40;
-    return {x:rect.x + rect.width + gap + 130, y:rect.y};
+    const obstacles = (nodes || [])
+        .filter(n => n && n.id !== SMART_LOG_PREVIEW_NODE_ID)
+        .map(n => nodeRect(n))
+        .filter(r => r && Number.isFinite(r.x) && Number.isFinite(r.y) && Number.isFinite(r.width) && Number.isFinite(r.height) && r.width > 0 && r.height > 0);
+    const collides = (cx, cy) => {
+        const x = cx - w / 2, y = cy - h / 2;
+        return obstacles.some(r =>
+            x < r.x + r.width + gap && x + w + gap > r.x &&
+            y < r.y + r.height + gap && y + h + gap > r.y);
+    };
+    if(!collides(center.x, center.y)) return {x:Math.round(center.x), y:Math.round(center.y)};
+    const scale = Number(viewport?.scale) || 1;
+    const viewW = (Number(shell?.clientWidth) || 0) / scale;
+    const viewH = (Number(shell?.clientHeight) || 0) / scale;
+    const viewX = -(Number(viewport?.x) || 0) / scale;
+    const viewY = -(Number(viewport?.y) || 0) / scale;
+    const inView = (cx, cy) => cx - w / 2 >= viewX + 12 && cx + w / 2 <= viewX + viewW - 12
+        && cy - h / 2 >= viewY + 12 && cy + h / 2 <= viewY + viewH - 12;
+    const step = Math.max(24, Math.min(64, Math.round(Math.min(w, h) / 10) || 24));
+    const viewLimit = Math.hypot(viewW, viewH) / 2;
+    let maxR = 0;
+    let maxRight = -Infinity;
+    for(const r of obstacles){
+        maxRight = Math.max(maxRight, r.x + r.width);
+        for(const px of [r.x, r.x + r.width]){
+            for(const py of [r.y, r.y + r.height]){
+                maxR = Math.max(maxR, Math.hypot(px - center.x, py - center.y));
+            }
+        }
+    }
+    const maxRing = Math.ceil((maxR + gap + Math.hypot(w, h)) / step) + 2;
+    let outside = null;
+    for(let ring = 1; ring <= maxRing; ring++){
+        const ringCandidates = [];
+        for(let dx = -ring; dx <= ring; dx++){
+            for(const dy of [-ring, ring]) ringCandidates.push([dx, dy]);
+        }
+        for(let dy = -ring + 1; dy <= ring - 1; dy++){
+            for(const dx of [-ring, ring]) ringCandidates.push([dx, dy]);
+        }
+        ringCandidates.sort((a, b) => (a[0] * a[0] + a[1] * a[1]) - (b[0] * b[0] + b[1] * b[1]));
+        for(const [dx, dy] of ringCandidates){
+            const cx = center.x + dx * step;
+            const cy = center.y + dy * step;
+            if(collides(cx, cy)) continue;
+            if(inView(cx, cy)) return {x:Math.round(cx), y:Math.round(cy)};
+            if(!outside) outside = {x:Math.round(cx), y:Math.round(cy)};
+        }
+        if(outside && ring * step > viewLimit) return outside;
+    }
+    if(outside) return outside;
+    return {x:Math.round(maxRight + gap + w / 2), y:Math.round(center.y)};
 }
 // Agent 占位节点尺寸：复用主画布的 pendingBoxSize 逻辑，但使用 Agent 自己的比例设置
 function agentPendingBoxSize(count, options={}){
@@ -36710,6 +36839,10 @@ function agentPendingBoxSize(count, options={}){
     const w = cols * (cellW + 8) + 16;
     const h = rows * (cellH + 8) + 16;
     return {w, h};
+}
+function agentImagePlacementSize(images=[]){
+    const list = Array.isArray(images) ? images : [];
+    return imageLayout(list, mediaNodeDefaultScale({type:'smart-image', images:list}), {type:'smart-image', images:list});
 }
 // 检查是否所有 prompts 都已处理完（无 pending/current/editing），如是则构建 generations 并统一生图
 async function _triggerGenerationsIfAllDone(assistantMsg){
@@ -36905,6 +37038,7 @@ async function regenerateAgentPrompts(assistantMsg){
         model,
         provider,
         ms_model: provider === 'modelscope' ? model : '',
+        enabled_skills: agentEnabledSkillsForLlm(),
         system_prompt: agentSystemPromptWithReference(agentSystemPrompt(false), regenMessage),
         reasoning_effort: agentReasoningEffortForLlm()
     };
@@ -37100,7 +37234,8 @@ async function runAgentGenerations(assistantMsg, userMsg){
        必须在下面建占位节点**之前**完成 —— 那一步要靠 agentResolveInpaintTarget 找到遮罩，
        否则就变成「标了 inpaint 却找不到目标」直接报错。 */
     await agentAutoMaskGenerations(gens, userMsg);
-    // 第一步：串行创建所有占位节点（确保位置不重叠、顶部对齐）
+    // 第一步：串行创建所有占位节点（围绕当前画布中心排布，互相不重叠）
+    const placementCenter = viewportCenter();
     const pendingGens = gens.filter(gen => !(gen.results && gen.results.length) && gen.status !== 'done' && gen.status !== 'error');
     const placeholders = [];
     for(const gen of pendingGens){
@@ -37112,13 +37247,18 @@ async function runAgentGenerations(assistantMsg, userMsg){
         if(ipTarget){
             gen.count = 1;
             gen._inpaintNodeId = ipTarget.node.id;   // payload 还要靠它取遮罩 / 裁切基准
-            const pos = agentFindEmptyPosition(1);
+            const box = agentPendingBoxSize(1);
+            const pos = agentFindEmptyPosition(1, {size: box, center: placementCenter});
             const placeholderNode = createImageNodeAt(pos, []);
             if(placeholderNode){
                 placeholderNode.title = '局部重绘';
                 placeholderNode.pending = 1;
                 placeholderNode.runStartedAt = nowMs();
                 placeholderNode.runTimerHidden = false;
+                placeholderNode.w = box.w;
+                placeholderNode.h = box.h;
+                placeholderNode.x = Math.round(pos.x - box.w / 2);
+                placeholderNode.y = Math.round(pos.y - box.h / 2);
                 gen.placeholderNodeId = placeholderNode.id;
             }
             render();
@@ -37134,31 +37274,26 @@ async function runAgentGenerations(assistantMsg, userMsg){
             gen.error = agentExplainInpaintMiss(gen, userMsg);
             continue;
         }
-        const pos = agentFindEmptyPosition(gen.count);
+        let refsForBox = [];
+        if(Array.isArray(gen.direct_refs) && gen.direct_refs.length > 0){
+            refsForBox = gen.direct_refs.filter(r => r?.url);
+        } else {
+            if(gen.use_last_outputs) refsForBox = refsForBox.concat(lastResults);
+            if(gen.use_attachments) refsForBox = refsForBox.concat(attachRefs);
+        }
+        refsForBox = imageRefsOnly(refsForBox).slice(0, providerMaxReferenceImages(providerId));
+        const pendingBox = agentPendingBoxSize(gen.count, {refs: refsForBox});
+        const pos = agentFindEmptyPosition(gen.count, {size: pendingBox, center: placementCenter});
         const placeholderNode = createImageNodeAt(pos, []);
         if(placeholderNode){
             placeholderNode.pending = gen.count;
             placeholderNode.title = gen.prompt?.slice(0, 30) || '生成中...';
             placeholderNode.runStartedAt = nowMs();
             placeholderNode.runTimerHidden = false;
-            let refsForBox = [];
-            if(Array.isArray(gen.direct_refs) && gen.direct_refs.length > 0){
-                refsForBox = gen.direct_refs.filter(r => r?.url);
-            } else {
-                if(gen.use_last_outputs) refsForBox = refsForBox.concat(lastResults);
-                if(gen.use_attachments) refsForBox = refsForBox.concat(attachRefs);
-            }
-            refsForBox = imageRefsOnly(refsForBox).slice(0, providerMaxReferenceImages(providerId));
-            const pendingBox = agentPendingBoxSize(gen.count, {refs: refsForBox});
             placeholderNode.w = pendingBox.w;
             placeholderNode.h = pendingBox.h;
-            // 顶部对齐 — 找到已有图片节点和已创建的 pending 占位节点的最小顶部 y
-            const existingNodes = (nodes || []).filter(n => isSmartImageNode(n) && n.id !== placeholderNode.id && ((n.images || []).some(img => img?.url) || Number(n.pending) > 0));
-            if(existingNodes.length){
-                let topY = Infinity;
-                existingNodes.forEach(n => { const r = nodeRect(n); if(r.y < topY) topY = r.y; });
-                placeholderNode.y = topY;
-            }
+            placeholderNode.x = Math.round(pos.x - pendingBox.w / 2);
+            placeholderNode.y = Math.round(pos.y - pendingBox.h / 2);
             render();
         }
         placeholders.push({gen, placeholderNode});
@@ -37354,8 +37489,9 @@ async function runAgentGenerations(assistantMsg, userMsg){
                 // 占位节点已不在 nodes 中（可能被用户删除或被合并操作移除）
                 // 创建新节点放置生成结果
                 console.warn('[runAgentGenerations] placeholder node not found, creating new node for results');
-                const pos = agentFindEmptyPosition(urls.length);
-                const newNode = createImageNodeAt(pos, urls.map(u => ({...u})));
+                const items = urls.map(u => ({...u}));
+                const pos = agentFindEmptyPosition(items.length, {size: agentImagePlacementSize(items), center: placementCenter});
+                const newNode = createImageNodeAt(pos, items);
                 if(newNode){
                     newNode.runFinishedAt = nowMs();
                     newNode.runStartedAt = newNode.runFinishedAt;
@@ -37573,6 +37709,10 @@ async function loadAgentSlashSkills(){
     agentSlashSkillsCache = merged;
     return agentSlashSkillsCache;
 }
+// Skill 市场/本地 ZIP 安装完成后立刻失效 `/` 技能缓存，下一次打开面板/发送即读到新 Skill
+window.addEventListener('ic-skills-updated', function(){
+    agentSlashSkillsCache = null;
+});
 /* 风格库的风格 Skill → 「风格」胶囊（2026-11-02 老板：/skill 只弹个提示，输入栏里没有胶囊、
    出的图也跟风格没关）。真因：风格之前只写在 SKILL.md 里靠模型自觉，
    模型不把 6 张参考图塞进 reference_images，上游就完全照文字自由发挥。
@@ -37662,7 +37802,9 @@ async function renderAgentSlashPalette(queryRaw){
                 type: 'skill',
                 id: s.id,
                 title: s.title || s.name || s.id,
-                desc: s.summary || (s.builtin ? '内置 Skill：相关时会自动生效' : ''),
+                name: s.name || '',
+                builtin: Boolean(s.builtin),
+                desc: s.summary || (s.builtin ? '内置 Skill' : ''),
                 chip: s.builtin ? '内置' : (s.category || ''),
                 icon: 'sparkles'
             });
@@ -37752,7 +37894,7 @@ function closeAgentSlashPalette(){
     pal.classList.add('hidden');
     agentSlashOpen = false;
 }
-function chooseAgentSlash(){
+async function chooseAgentSlash(){
     const it = agentSlashItems[agentSlashIndex];
     closeAgentSlashPalette();
     const input = document.getElementById('agentInput');
@@ -37767,6 +37909,18 @@ function chooseAgentSlash(){
         input.value = '/clear';
     } else if(it.type === 'pref'){
         input.value = '/pref';
+    } else if(it.type === 'skill'){
+        agentStripSlashQuery();
+        const name = it.title || it.name || it.id;
+        if(String(it.id || '').startsWith('style-')){
+            await agentActivateStyleSkill(String(it.id), name);
+            return;
+        }
+        const skills = await loadAgentSlashSkills();
+        const found = skills.find(s => String(s.id) === String(it.id)) || {id:it.id, name:it.name, title:name, builtin:it.builtin};
+        const enabled = agentSetEnabledSkill(found);
+        toast(enabled ? `已启用 Skill：${name}` : `已移除 Skill：${name}`);
+        return;
     } else {
         input.value = '/skill ' + it.id;
     }
@@ -37792,6 +37946,269 @@ function agentSlashKeydown(e){
     if(e.key === 'Escape'){
         e.preventDefault();
         closeAgentSlashPalette();
+        return true;
+    }
+    return false;
+}
+/* 画布节点 composer 的 `/` Skill：独立的会话级启用列表（默认空），
+   复用 Agent 的 Skill 目录与胶囊样式，但只服务 #promptInput，不混入 Agent 状态。 */
+let composerEnabledSkills = [];
+let composerSlashOpen = false;
+let composerSlashItems = [];
+let composerSlashIndex = 0;
+let composerSlashRenderSeq = 0;
+function composerEnabledSkillIds(){
+    return composerEnabledSkills
+        .map(item => typeof item === 'string' ? item : (item?.id || item?.name || ''))
+        .map(id => String(id || '').trim())
+        .filter(Boolean);
+}
+function composerEnabledSkillName(skill){
+    return skill?.title || skill?.name || skill?.id || '';
+}
+function renderComposerEnabledSkills(){
+    if(!composerSkillChips) return;
+    composerSkillChips.innerHTML = composerEnabledSkills.map((skill, i) =>
+        `<span class="composer-skill-chip"><i data-lucide="sparkles"></i><span class="composer-skill-chip-name">Skill：${escapeHtml(composerEnabledSkillName(skill))}</span><button type="button" data-composer-skill-remove="${i}" title="移除这个 Skill"><i data-lucide="x"></i></button></span>`
+    ).join('');
+    composerSkillChips.classList.toggle('has-items', composerEnabledSkills.length > 0);
+    composerSkillChips.closest('.composer-card')?.classList.toggle('has-skills', composerEnabledSkills.length > 0);
+    if(window.lucide) lucide.createIcons();
+    composerSkillChips.querySelectorAll('[data-composer-skill-remove]').forEach(btn => {
+        btn.addEventListener('click', e => {
+            e.preventDefault();
+            e.stopPropagation();
+            const idx = Number(btn.dataset.composerSkillRemove);
+            if(Number.isFinite(idx)) composerEnabledSkills.splice(idx, 1);
+            renderComposerEnabledSkills();
+            invalidateComposerLlmOutput();
+        });
+    });
+}
+function invalidateComposerLlmOutput(){
+    const node = activeComposerNode();
+    if(!node) return;
+    delete node.llmOutputForPrompt;
+    delete node.llmOutputText;
+    delete node.llmOutputSourceDraft;
+    try{ renderPromptOutputPane(node); }catch(e){}
+    scheduleSave();
+}
+function composerSetEnabledSkill(skill){
+    const id = String(skill?.id || skill?.name || skill?.title || '').trim();
+    if(!id) return false;
+    const idx = composerEnabledSkills.findIndex(item => {
+        if(typeof item === 'string') return item === id || item === skill.name || item === skill.title;
+        return item?.id === id || (skill.name && item?.name === skill.name) || (skill.title && item?.title === skill.title);
+    });
+    let enabled;
+    if(idx >= 0){
+        composerEnabledSkills.splice(idx, 1);
+        enabled = false;
+    } else {
+        composerEnabledSkills.push({id, name:skill.name || '', title:skill.title || skill.name || id, builtin:Boolean(skill.builtin)});
+        enabled = true;
+    }
+    renderComposerEnabledSkills();
+    invalidateComposerLlmOutput();
+    return enabled;
+}
+function composerTextPointAtOffset(offset){
+    const walker = document.createTreeWalker(promptInput, NodeFilter.SHOW_TEXT);
+    let acc = 0, node, last = null;
+    while((node = walker.nextNode())){
+        const len = (node.nodeValue || '').length;
+        if(offset <= acc + len) return {node, offset: offset - acc};
+        acc += len;
+        last = node;
+    }
+    return last ? {node:last, offset:(last.nodeValue || '').length} : null;
+}
+function composerStripSlashQuery(){
+    if(!promptInput) return;
+    const sel = window.getSelection();
+    if(sel && sel.rangeCount && promptInput.contains(sel.anchorNode)){
+        const caret = sel.getRangeAt(0).cloneRange();
+        const beforeRange = document.createRange();
+        beforeRange.selectNodeContents(promptInput);
+        beforeRange.setEnd(caret.startContainer, caret.startOffset);
+        const before = beforeRange.toString();
+        const match = before.match(/(?:^|\s)\/[^\s]*$/);
+        if(match){
+            // 只删 `/query`，保留查询前面的空白与句子内其它内容（包括光标在中间的情况）
+            const removeCount = match[0].length - (match[0].charAt(0) === '/' ? 0 : 1);
+            const from = composerTextPointAtOffset(before.length - removeCount);
+            const to = composerTextPointAtOffset(before.length);
+            if(from && to){
+                try{
+                    const r = document.createRange();
+                    r.setStart(from.node, from.offset);
+                    r.setEnd(to.node, to.offset);
+                    r.deleteContents();
+                    r.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(r);
+                    promptInput.dispatchEvent(new Event('input', {bubbles:true}));
+                    return;
+                }catch(e){}
+            }
+        }
+    }
+    // 兜底：光标不在输入框时按 Agent 的末尾文本节点规则删
+    const walker = document.createTreeWalker(promptInput, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while(walker.nextNode()) nodes.push(walker.currentNode);
+    for(let i = nodes.length - 1; i >= 0; i--){
+        const node = nodes[i];
+        const value = node.nodeValue || '';
+        const match = value.match(/(?:^|\s)\/[^\s]*$/);
+        if(!match) continue;
+        node.nodeValue = value.slice(0, match.index).replace(/\s+$/, '');
+        promptInput.dispatchEvent(new Event('input', {bubbles:true}));
+        return;
+    }
+}
+function positionComposerSlashPalette(){
+    const pal = document.getElementById('composerSlashPalette');
+    if(!pal || !promptInput || pal.classList.contains('hidden')) return;
+    const rect = promptInput.getBoundingClientRect();
+    const viewportW = window.visualViewport?.width || window.innerWidth;
+    const viewportH = window.visualViewport?.height || window.innerHeight;
+    const width = Math.min(420, Math.max(240, Math.min(rect.width || 380, viewportW - 24)));
+    const left = Math.min(Math.max(12, rect.left), Math.max(12, viewportW - width - 12));
+    pal.style.setProperty('--slash-left', `${Math.round(left)}px`);
+    pal.style.setProperty('--slash-width', `${Math.round(width)}px`);
+    const box = pal.getBoundingClientRect();
+    const top = Math.max(12, Math.min(rect.top - box.height - 8, viewportH - box.height - 12));
+    pal.style.setProperty('--slash-top', `${Math.round(top)}px`);
+}
+async function renderComposerSlashPalette(queryRaw){
+    const seq = ++composerSlashRenderSeq;
+    const q = String(queryRaw || '').toLowerCase().trim();
+    const skills = await loadAgentSlashSkills();
+    if(seq !== composerSlashRenderSeq) return;
+    const enabled = new Set(composerEnabledSkillIds());
+    const items = (skills || [])
+        .filter(s => s && s.id && !String(s.id).startsWith('style-') && !String(s.name || '').startsWith('style-') && agentSlashMatched(s, q))
+        .map(s => {
+            const isEnabled = enabled.has(String(s.id)) || enabled.has(String(s.name || ''));
+            return {
+                type: 'skill',
+                id: s.id,
+                title: s.title || s.name || s.id,
+                name: s.name || '',
+                builtin: Boolean(s.builtin),
+                desc: s.summary || (s.builtin ? '内置 Skill' : ''),
+                chip: isEnabled ? '已启用' : (s.builtin ? '内置' : (s.category || '')),
+                icon: 'sparkles'
+            };
+        });
+    composerSlashItems = items;
+    composerSlashIndex = 0;
+    const pal = document.getElementById('composerSlashPalette');
+    if(!pal) return;
+    if(pal.parentElement !== document.body) document.body.appendChild(pal);
+    if(!items.length){
+        pal.innerHTML = '<div class="agent-slash-empty">' + escapeHtml(tr('chat.slashEmpty')) + '</div>';
+    } else {
+        let html = '<div class="agent-slash-head"><span>' + escapeHtml(tr('chat.slashTitle')) + '</span><span>' + escapeHtml(tr('chat.slashHint')) + '</span></div>';
+        items.forEach((it, i) => {
+            html += '<div class="agent-slash-item' + (i === composerSlashIndex ? ' active' : '') + '" data-slash="' + i + '">'
+                + '<div class="agent-slash-ico"><i data-lucide="' + escapeHtml(it.icon) + '"></i></div>'
+                + '<div class="agent-slash-main">'
+                + '<div class="agent-slash-title">' + escapeHtml(it.title) + '</div>'
+                + (it.desc ? '<div class="agent-slash-desc">' + escapeHtml(it.desc) + '</div>' : '')
+                + '</div>'
+                + (it.chip ? '<span class="agent-slash-chip">' + escapeHtml(it.chip) + '</span>' : '')
+                + '</div>';
+        });
+        pal.innerHTML = html;
+        if(window.lucide && window.lucide.createIcons) window.lucide.createIcons();
+        pal.querySelectorAll('.agent-slash-item').forEach(node => {
+            node.addEventListener('pointerdown', ev => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                composerSlashIndex = parseInt(node.getAttribute('data-slash'), 10) || 0;
+                chooseComposerSlash();
+            });
+            node.addEventListener('click', ev => { ev.preventDefault(); ev.stopPropagation(); });
+            node.addEventListener('mousemove', () => {
+                const idx = parseInt(node.getAttribute('data-slash'), 10);
+                if(idx !== composerSlashIndex){
+                    composerSlashIndex = idx;
+                    highlightComposerSlash(false);
+                }
+            });
+        });
+    }
+    pal.classList.remove('hidden');
+    composerSlashOpen = true;
+    positionComposerSlashPalette();
+    requestAnimationFrame(positionComposerSlashPalette);
+}
+function maybeOpenComposerSlashPalette(){
+    if(!promptInput) return;
+    const before = textBeforeCaret();
+    const match = before.match(/(?:^|\s)\/([^\s/]*)$/);
+    if(!match){
+        if(composerSlashOpen) closeComposerSlashPalette();
+        return;
+    }
+    closeMentionPicker();
+    renderComposerSlashPalette(match[1]);
+}
+function highlightComposerSlash(scroll = true){
+    const pal = document.getElementById('composerSlashPalette');
+    if(!pal) return;
+    pal.querySelectorAll('.agent-slash-item').forEach((node, i) => {
+        const isActive = (i === composerSlashIndex);
+        node.classList.toggle('active', isActive);
+        if(isActive && scroll) node.scrollIntoView({block:'nearest'});
+    });
+}
+function moveComposerSlash(delta){
+    if(!composerSlashItems.length) return;
+    composerSlashIndex = (composerSlashIndex + delta + composerSlashItems.length) % composerSlashItems.length;
+    highlightComposerSlash(true);
+}
+function closeComposerSlashPalette(){
+    composerSlashRenderSeq++;
+    const pal = document.getElementById('composerSlashPalette');
+    if(pal) pal.classList.add('hidden');
+    composerSlashOpen = false;
+}
+async function chooseComposerSlash(){
+    const it = composerSlashItems[composerSlashIndex];
+    closeComposerSlashPalette();
+    if(!it) return;
+    composerStripSlashQuery();
+    const skills = await loadAgentSlashSkills();
+    const found = (skills || []).find(s => String(s.id) === String(it.id)) || {id:it.id, name:it.name, title:it.title, builtin:it.builtin};
+    const name = it.title || it.name || it.id;
+    const enabled = composerSetEnabledSkill(found);
+    toast(enabled ? `已启用 Skill：${name}` : `已移除 Skill：${name}`);
+    promptInput?.focus();
+}
+function composerSlashKeydown(e){
+    if(!composerSlashOpen) return false;
+    if(e.key === 'ArrowDown'){
+        e.preventDefault();
+        moveComposerSlash(1);
+        return true;
+    }
+    if(e.key === 'ArrowUp'){
+        e.preventDefault();
+        moveComposerSlash(-1);
+        return true;
+    }
+    if(e.key === 'Enter'){
+        e.preventDefault();
+        chooseComposerSlash();
+        return true;
+    }
+    if(e.key === 'Escape'){
+        e.preventDefault();
+        closeComposerSlashPalette();
         return true;
     }
     return false;
@@ -37837,6 +38254,7 @@ function initAgentPanel(){
     agentMoveSelectsToDropdown();
     renderAgentModelSelectors();
     renderAgentAttachments();
+    renderComposerEnabledSkills();
     renderAgentMessages();
     initAgentInputAutoGrow();
     // 偏好设置：没填过就自动弹窗（第 12 条）。不 await，不阻塞面板初始化。
@@ -37946,8 +38364,9 @@ initInspireRepoBtn();
 function handleInspireImageToCanvas(imageUrl, prompt){
     const url = String(imageUrl || '');
     if(!url) return;
-    const pos = agentFindEmptyPosition(1);
-    const node = createImageNodeAt(pos, [{url, name:'inspire-' + Date.now() + '.png', kind:'image'}]);
+    const adopted = {url, name:'inspire-' + Date.now() + '.png', kind:'image'};
+    const pos = agentFindEmptyPosition(1, {size: agentImagePlacementSize([adopted])});
+    const node = createImageNodeAt(pos, [adopted]);
     if(node) node.runFinishedAt = nowMs();
     render();
     scheduleSave();
@@ -38293,6 +38712,7 @@ composer.addEventListener('click', event => {
     event.stopPropagation();
 });
 promptInput.addEventListener('input', maybeOpenMentionPicker);
+promptInput.addEventListener('input', maybeOpenComposerSlashPalette);
 promptInput.addEventListener('input', () => {
     delete promptInput.dataset.preserveDraftOnce;
     const typedSubject = activeComposerNode();
@@ -38308,9 +38728,18 @@ promptInput.addEventListener('input', () => {
 promptInput.addEventListener('keyup', maybeOpenMentionPicker);
 promptInput.addEventListener('mouseup', saveMentionRange);
 promptInput.addEventListener('focus', saveMentionRange);
+promptInput.addEventListener('blur', () => {
+    setTimeout(() => closeComposerSlashPalette(), 150);
+});
 promptInput.addEventListener('keydown', event => {
+    if(composerSlashKeydown(event)) return;
     if(event.key === 'Escape') closeMentionPicker();
 });
+document.addEventListener('pointerdown', event => {
+    if(composerSlashOpen && !event.target.closest?.('#composerSlashPalette, #promptInput, #composerSkillChips')){
+        closeComposerSlashPalette();
+    }
+}, true);
 promptInput.addEventListener('mouseover', event => {
     const token = event.target.closest?.('.mention-image-token');
     if(!token) return;

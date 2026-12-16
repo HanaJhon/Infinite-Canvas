@@ -78,6 +78,112 @@
         return fallback + '（HTTP ' + res.status + '）';
     }
 
+    // 本地 ZIP 导入：XHR 上传进度 → 后端后台任务轮询（解析/校验/AI 修复/安装）。
+    // 独立于浮层，供 skill-market 浮层与 xvai 技能面板共用。
+    function importZipFile(file, handlers) {
+        handlers = handlers || {};
+        var emit = function (fn, payload) {
+            if (typeof fn === 'function') {
+                try { fn(payload); } catch (e) { /* 忽略页面回调异常 */ }
+            }
+        };
+        var report = function (percent, stage, message, task) {
+            emit(handlers.onProgress, {
+                percent: Math.max(0, Math.min(100, Math.round(Number(percent) || 0))),
+                stage: stage || '', message: message || '', task: task || null
+            });
+        };
+        var fail = function (message, task) {
+            emit(handlers.onError, { message: String(message || T('smart.asmImportFail')), task: task || null });
+        };
+        if (!file || !/\.zip$/i.test(String(file.name || ''))) {
+            fail(T('smart.asmImportBadFile'));
+            return { cancel: function () {} };
+        }
+        if (Number(file.size || 0) > 20 * 1024 * 1024) {
+            fail('zip 文件不能超过 20 MB');
+            return { cancel: function () {} };
+        }
+        var cancelled = false;
+        var timer = 0;
+        var taskId = '';
+        var netErrors = 0;
+        var xhr = new XMLHttpRequest();
+        var stop = function () {
+            cancelled = true;
+            if (timer) { clearTimeout(timer); timer = 0; }
+            try { xhr.abort(); } catch (e) { /* 忽略 */ }
+        };
+        function poll() {
+            if (cancelled || !taskId) return;
+            fetch('/api/skills/import-zip/' + encodeURIComponent(taskId), { cache: 'no-store', credentials: 'same-origin' })
+                .then(function (r) {
+                    if (r.ok) return r.json();
+                    return r.json().catch(function () { return {}; }).then(function (d) {
+                        throw new Error((d && (d.detail || d.error)) || ('HTTP ' + r.status));
+                    });
+                })
+                .then(function (task) {
+                    if (cancelled) return;
+                    netErrors = 0;
+                    if (task.status === 'succeeded') {
+                        report(100, 'done', task.message || T('smart.asmImportDone'), task);
+                        emit(handlers.onDone, task);
+                        return;
+                    }
+                    if (task.status === 'failed') {
+                        report(100, 'failed', task.message || task.error || T('smart.asmImportFail'), task);
+                        fail(task.message || task.error || T('smart.asmImportFail'), task);
+                        return;
+                    }
+                    var pct = 15 + Math.round(Math.max(0, Math.min(100, Number(task.progress) || 0)) * 0.85);
+                    report(pct, task.stage || 'processing', task.message || T('smart.asmImportProcessing'), task);
+                    timer = setTimeout(poll, 600);
+                })
+                .catch(function (err) {
+                    if (cancelled) return;
+                    netErrors += 1;
+                    if (netErrors >= 5) {
+                        fail((err && err.message) || T('smart.asmImportFail'));
+                        return;
+                    }
+                    report(15, 'processing', T('smart.asmImportProcessing'), null);
+                    timer = setTimeout(poll, 1200);
+                });
+        }
+        xhr.open('POST', '/api/skills/import-zip', true);
+        xhr.withCredentials = true;
+        xhr.upload.onprogress = function (ev) {
+            if (!ev.lengthComputable) return;
+            var ratio = ev.total > 0 ? ev.loaded / ev.total : 0;
+            report(Math.min(15, Math.max(1, Math.round(ratio * 15))), 'upload',
+                T('smart.asmImportUploading') + ' ' + Math.round(ratio * 100) + '%');
+        };
+        xhr.onerror = function () { if (!cancelled) fail('上传失败：网络错误，请确认服务正在运行'); };
+        xhr.onabort = function () { if (!cancelled) fail('上传已取消'); };
+        xhr.onload = function () {
+            if (cancelled) return;
+            var data = null;
+            try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) { data = null; }
+            if (xhr.status < 200 || xhr.status >= 300) {
+                fail((data && (data.detail || data.error || data.message)) || ('上传失败（HTTP ' + xhr.status + '）'));
+                return;
+            }
+            taskId = String((data && data.task_id) || '');
+            if (!taskId) {
+                fail('服务端没有返回导入任务 id');
+                return;
+            }
+            report(15, 'upload', T('smart.asmImportProcessing'), null);
+            poll();
+        };
+        var form = new FormData();
+        form.append('file', file, file.name);
+        report(1, 'upload', T('smart.asmImportUploading'));
+        xhr.send(form);
+        return { cancel: stop };
+    }
+
     // ---------- 浮层 DOM ----------
 
     var overlay = null;
@@ -102,6 +208,8 @@
             +     '<button class="asm-view" type="button" data-asm-view="installed">' + esc(T('smart.asmInstalledView'))
             +       ' <b data-asm="instCount">0</b></button>'
             +   '</div>'
+            +   '<button class="asm-btn asm-import-btn" type="button" data-asm="importZip"><i data-lucide="upload"></i><span>'
+            +     esc(T('smart.asmImportZip')) + '</span></button>'
             +   '<label class="asm-search"><i data-lucide="search"></i><input type="search" data-asm="search" autocomplete="off"></label>'
             +   '<select class="asm-select" data-asm="sort">'
             +     '<option value="hot" data-asm-opt="asmSortHot"></option>'
@@ -110,12 +218,22 @@
             +     '<option value="installed" data-asm-opt="asmSortInstalled"></option>'
             +   '</select>'
             + '</div>'
+            + '<input type="file" data-asm="zipFile" accept=".zip,application/zip" hidden>'
+            + '<div class="asm-import-panel" data-asm="importPanel" hidden>'
+            +   '<div class="asm-import-head"><b data-asm="importTitle"></b><span data-asm="importPct">0%</span>'
+            +     '<button class="asm-import-close" type="button" data-asm="importClose" aria-label="关闭">×</button></div>'
+            +   '<div class="asm-import-track"><div class="asm-import-fill" data-asm="importFill"></div></div>'
+            +   '<div class="asm-import-msg" data-asm="importMsg"></div>'
+            +   '<div class="asm-import-attempts" data-asm="importAttempts"></div>'
+            + '</div>'
             + '<div class="asm-cats" data-asm="cats"></div>'
             + '<div class="asm-tabs" data-asm="tabs"></div>'
             + '<div class="asm-meta" data-asm="meta"></div>'
             + '<div class="asm-list" data-asm="list"></div>';
         document.body.appendChild(overlay);
-        ['title', 'refresh', 'close', 'search', 'sort', 'cats', 'tabs', 'meta', 'list', 'views', 'instCount'].forEach(function (key) {
+        ['title', 'refresh', 'close', 'search', 'sort', 'cats', 'tabs', 'meta', 'list', 'views', 'instCount',
+         'importZip', 'zipFile', 'importPanel', 'importTitle', 'importPct', 'importClose', 'importFill',
+         'importMsg', 'importAttempts'].forEach(function (key) {
             nodes[key] = overlay.querySelector('[data-asm="' + key + '"]');
         });
         nodes.title.textContent = T('smart.asmTitle');
@@ -123,6 +241,10 @@
         nodes.close.title = T('common.close');
         nodes.search.placeholder = T('smart.asmSearch');
         nodes.sort.title = T('smart.asmSort');
+        if (nodes.importZip) {
+            var importLabel = nodes.importZip.querySelector('span');
+            if (importLabel) importLabel.textContent = T('smart.asmImportZip');
+        }
         overlay.querySelectorAll('[data-asm-opt]').forEach(function (opt) {
             opt.textContent = T('smart.' + opt.dataset.asmOpt);
         });
@@ -147,6 +269,23 @@
             render();
             resetListScroll();
         });
+        if (nodes.importZip && nodes.zipFile) {
+            nodes.importZip.addEventListener('click', function () {
+                nodes.zipFile.value = '';
+                nodes.zipFile.click();
+            });
+            nodes.zipFile.addEventListener('change', function () {
+                var file = nodes.zipFile.files && nodes.zipFile.files[0];
+                if (file) startZipImport(file);
+            });
+        }
+        if (nodes.importClose) {
+            nodes.importClose.addEventListener('click', function () {
+                if (activeImport && activeImport.cancel) activeImport.cancel();
+                activeImport = null;
+                if (nodes.importPanel) nodes.importPanel.hidden = true;
+            });
+        }
     }
 
     // ---------- 状态 ----------
@@ -166,6 +305,7 @@
         i18nBusy: false, i18nNote: '', i18nAsked: ''
     };
     var busy = new Set();
+    var activeImport = null;
     var RENDER_STEP = 120;   // 一次最多渲染多少张卡片（清单可达上千条，全量塞 DOM 会卡）
     // 本地清单只有 615 条内置快照，搜不到快照之外的 Skill（如 caveman）→ 输入够长就走
     // 服务端全站搜索。⚠️ 阈值必须与后端 SKILL_MARKET_SEARCH_MIN_CHARS 保持一致。
@@ -177,6 +317,76 @@
         if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
         if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
         return String(v);
+    }
+
+    function importAttemptsHtml(task) {
+        var attempts = (task && Array.isArray(task.attempts)) ? task.attempts : [];
+        if (!attempts.length) return '';
+        return attempts.map(function (a) {
+            var title = Tf('smart.asmImportRepair', { n: a.attempt || '?' });
+            if (a.model) title += ' · ' + a.model;
+            var lines = [];
+            if (a.issues && a.issues.length) {
+                lines.push(T('smart.asmImportIssues') + '：' + a.issues.map(esc).join('；'));
+            }
+            if (a.remaining && a.remaining.length) {
+                lines.push(T('smart.asmImportRemaining') + '：' + a.remaining.map(esc).join('；'));
+            }
+            if (a.error) lines.push(String(a.error));
+            return '<div class="asm-import-attempt ' + (a.ok ? 'ok' : 'bad') + '">'
+                + '<b>' + esc(title) + '</b>'
+                + (lines.length ? '<span>' + lines.join('<br>') + '</span>' : '')
+                + '</div>';
+        }).join('');
+    }
+
+    function setImportPanel(title, percent, stage, message, task) {
+        if (!nodes.importPanel) return;
+        nodes.importPanel.hidden = false;
+        nodes.importPanel.classList.toggle('is-done', stage === 'done');
+        nodes.importPanel.classList.toggle('is-error', stage === 'failed');
+        var pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+        if (nodes.importTitle) {
+            var skill = task && task.result && task.result.skill;
+            nodes.importTitle.textContent = (skill && (skill.title || skill.name)) || title || T('smart.asmImportZip');
+        }
+        if (nodes.importPct) nodes.importPct.textContent = pct + '%';
+        if (nodes.importFill) nodes.importFill.style.width = pct + '%';
+        if (nodes.importMsg) nodes.importMsg.textContent = message || '';
+        if (nodes.importAttempts) nodes.importAttempts.innerHTML = importAttemptsHtml(task);
+        if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+    }
+
+    function startZipImport(file) {
+        if (!file || !nodes.importPanel) return;
+        if (activeImport && typeof activeImport.cancel === 'function') activeImport.cancel();
+        setImportPanel(file.name || T('smart.asmImportZip'), 0, 'upload', T('smart.asmImportUploading'), null);
+        activeImport = importZipFile(file, {
+            onProgress: function (info) {
+                setImportPanel(file.name, info.percent, info.stage, info.message, info.task);
+            },
+            onDone: function (task) {
+                activeImport = null;
+                var res = (task && task.result) || {};
+                if (Array.isArray(res.installed)) state.installed = res.installed;
+                applyInstalled(state.installed || []);
+                updateInstCount();
+                if (state.view !== 'installed') switchView('installed');
+                else render();
+                setImportPanel(file.name, 100, 'done', (task && task.message) || T('smart.asmImportDone'), task);
+                var skill = res.skill || {};
+                pageToast(T('smart.asmImportDone') + '：' + (skill.title || skill.name || file.name));
+                try {
+                    window.dispatchEvent(new CustomEvent('ic-skills-updated', { detail: { skill: skill } }));
+                } catch (e) { /* 忽略 */ }
+            },
+            onError: function (info) {
+                activeImport = null;
+                var msg = (info && info.message) || T('smart.asmImportFail');
+                setImportPanel(file.name, 100, 'failed', msg, info && info.task);
+                pageToast(T('smart.asmImportFail') + '：' + String(msg).slice(0, 180));
+            }
+        });
     }
     function timeText(ts) {
         var n = Number(ts) || 0;
@@ -720,6 +930,7 @@
             state.installed = data.installed || state.installed;   // 同步已安装角标 / 已安装视图
             updateInstCount();
             pageToast(T('smart.asmInstallDone') + ((skill && skill.title) || id));
+            try { window.dispatchEvent(new CustomEvent('ic-skills-updated', { detail: { skill: skill } })); } catch (e) { /* 忽略 */ }
         } catch (e) {
             pageToast(T('smart.asmInstallFail') + '：' + String(e && e.message ? e.message : e).slice(0, 200));
         } finally {
@@ -743,6 +954,7 @@
             applyInstalled(data.installed || []);
             state.installed = data.installed || state.installed;   // 同步已安装角标 / 已安装视图
             updateInstCount();
+            try { window.dispatchEvent(new CustomEvent('ic-skills-updated', { detail: { removed: id } })); } catch (e) { /* 忽略 */ }
             pageToast(T('smart.asmUninstallDone'));
         } catch (e) {
             pageToast(T('smart.asmUninstallFail') + '：' + String(e && e.message ? e.message : e).slice(0, 200));
@@ -852,6 +1064,7 @@
         refresh: function () { return load(true); },
         state: state,
         _esc: esc,
-        _t: T
+        _t: T,
+        importZip: importZipFile
     };
 })();

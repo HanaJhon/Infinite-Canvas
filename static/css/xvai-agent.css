@@ -106,6 +106,14 @@ html.studio-theme-dark .xv-agent {
 .xv-agent .xv-style-x { position:absolute; top:-7px; right:-7px; width:19px; height:19px; border-radius:999px; border:1px solid var(--line); background:var(--card); color:var(--muted); font-size:12px; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
 .xv-agent .xv-style-x:hover { color:var(--text); }
 
+/* 本次会话启用的 Skill 胶囊：可单独移除，默认不显示任何胶囊 */
+.xv-agent .xv-enabled-skills { display:flex; flex-wrap:wrap; gap:5px; margin:6px 8px 0; }
+.xv-agent .xv-enabled-skills[hidden] { display:none; }
+.xv-agent .xv-enabled-chip { display:inline-flex; align-items:center; gap:4px; height:24px; padding:0 4px 0 8px; border-radius:999px; border:1px solid color-mix(in srgb, var(--strong) 35%, var(--line)); background:color-mix(in srgb, var(--strong) 7%, var(--card)); color:var(--text); font-size:10.5px; font-weight:650; max-width:210px; }
+.xv-agent .xv-enabled-chip > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.xv-agent .xv-enabled-x { display:inline-flex; align-items:center; justify-content:center; width:15px; height:15px; flex:0 0 auto; border-radius:50%; border:none; background:transparent; color:var(--muted); cursor:pointer; font-size:12px; line-height:1; padding:0; }
+.xv-agent .xv-enabled-x:hover { background:rgba(15,23,42,.12); color:var(--text); }
+
 /* 🚨 hidden 属性要被显式覆盖：.xv-agent .agent-toolbar-btn 设了 display:inline-flex，
    UA 的 [hidden]{display:none} 优先级不够，技能按钮藏不住（老板两次反馈「技能还在」） */
 .xv-agent .agent-toolbar-btn[hidden] { display:none !important; }

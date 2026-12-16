@@ -51,7 +51,7 @@ def main():
     # 2. 画布 Agent 与小抽AI 共用同一套能力块
     canvas = MAIN.split('async def canvas_llm(payload', 1)[1]
     for needle in ('agent_tool_schemas()', 'agent_always_on_tool_schemas()',
-                   'installed_skills_prompt_block', 'agent_file_capability_block',
+                   'payload_skills_prompt_block', 'agent_file_capability_block',
                    'AGENT_TOOLS_SYSTEM_HINT', 'agent_always_on_hints()'):
         assert needle in canvas, f'画布 Agent 缺少 {needle}'
 

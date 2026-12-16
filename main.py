@@ -4632,6 +4632,7 @@ class ChatRequest(BaseModel):
     conversation_id: str = ""
     message: str = Field(min_length=1, max_length=LLM_MESSAGE_MAX_LENGTH)
     system_prompt: str = ""
+    enabled_skills: Optional[List[str]] = None
     model: str = ""
     image_model: str = ""
     image_provider: str = ""
@@ -4681,6 +4682,7 @@ class MsGenerateRequest(BaseModel):
 class CanvasLLMRequest(BaseModel):
     message: str = Field(min_length=1, max_length=LLM_MESSAGE_MAX_LENGTH)
     system_prompt: str = ""
+    enabled_skills: Optional[List[str]] = None
     model: str = ""
     messages: List[Dict[str, Any]] = []
     provider: str = "comfly"
@@ -9911,40 +9913,90 @@ def canvas_llm_skill_query(payload):
     return "\n".join(p for p in parts if p)
 
 
-def installed_skills_prompt_block(query=None):
-    """把「内置 Skill + 用户已安装 Skill」的正文拼成一段系统提示词（有总长上限，超了截断）。
+def _normalize_enabled_skill_ids(value):
+    """规范化请求里的 enabled_skills：None=未提供（兼容旧行为），[]=明确不启用任何 Skill。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = [value]
+    out = []
+    try:
+        items = list(value)
+    except TypeError:
+        items = []
+    for item in items:
+        token = str(item or "").strip()
+        if token and token not in out:
+            out.append(token)
+    return out
 
-    ⚠️ 内置办公 Skill 只在**本机工具开启**时注入：它们全部依赖 run_shell / write_file，
-    工具关着的时候注入只会让模型给出无法执行的方案（由 agent_file_capability_block 兜底）。
-    query 传 None 表示「不按相关性过滤」（聊天 Agent 这类通用场景）；
-    传具体文本时按 _OFFICE_SKILL_TRIGGER_RE 判断是否与文件产物相关。
+
+def _skill_matches_token(item, token):
+    low = token.lower()
+    return any(low == str(item.get(key) or "").strip().lower()
+               for key in ("id", "name", "title"))
+
+
+def installed_skills_prompt_block(query=None, enabled_skills=None):
+    """把内置 / 已安装 Skill 正文拼成一段系统提示词（有总长上限，超了截断）。
+
+    enabled_skills=None 保留旧行为（内置按相关性 / ALWAYS_ON、已安装全量注入）；
+    传列表时严格按列表里的 Skill 注入（空列表什么都不注入，不再自动带其它 Skill）。
     """
     entries = []
-    tools_on = bool(load_agent_tools_settings().get("enabled"))
-    for item in load_builtin_skills():
-        name = str(item.get("name") or "")
-        # 画布能力手册是 Agent 的地图，必须**始终**在场：
-        #   ① 它不依赖本机工具（全是 canvas_ops，不是 run_shell）；
-        #   ② 它跟「办公产物」无关，套 _OFFICE_SKILL_TRIGGER_RE 会把正常对话也过滤掉。
-        if name in ALWAYS_ON_BUILTIN_SKILLS or (tools_on and builtin_skill_relevant(name, query)):
-            entries.append((item.get("title") or item.get("id") or "Skill", item.get("content") or ""))
-    for item in load_installed_skills().get("skills", []):
+    enabled = _normalize_enabled_skill_ids(enabled_skills)
+    builtin_items = load_builtin_skills()
+    installed_items = load_installed_skills().get("skills", [])
+
+    def _installed_text(item):
         skill_id = str(item.get("id") or "")
         if not skill_id:
-            continue
-        # 风格库生成的 Skill 只在用户手动挂载时生效（老板 2026-11-02：风格会越攒越多，
-        # 全量自动注入会互相混淆，用户还以为「没用到的风格也在影响出图」）。
-        if str(item.get("source") or "") == "style":
-            continue
+            return ""
         path = os.path.join(agent_skill_dir(skill_id), "SKILL.md")
         if not os.path.isfile(path):
-            continue
+            return ""
         try:
             with open(path, "r", encoding="utf-8-sig") as f:
-                text = (f.read() or "").strip()
+                return (f.read() or "").strip()
         except Exception:
-            continue
-        entries.append((item.get("title") or skill_id, text))
+            return ""
+
+    if enabled is not None:
+        if not enabled:
+            return ""
+        for token in enabled:
+            hit = next((b for b in builtin_items if _skill_matches_token(b, token)), None)
+            if hit:
+                entries.append((hit.get("title") or hit.get("id") or "Skill", hit.get("content") or ""))
+                continue
+            hit = next((s for s in installed_items if _skill_matches_token(s, token)), None)
+            if hit:
+                skill_id = str(hit.get("id") or "")
+                text = _installed_text(hit)
+                if text:
+                    entries.append((hit.get("title") or skill_id, text))
+        if not entries:
+            return ""
+    else:
+        tools_on = bool(load_agent_tools_settings().get("enabled"))
+        for item in builtin_items:
+            name = str(item.get("name") or "")
+            # 画布能力手册是 Agent 的地图，必须始终在场：
+            #   ① 它不依赖本机工具（全是 canvas_ops，不是 run_shell）；
+            #   ② 它跟「办公产物」无关，套 _OFFICE_SKILL_TRIGGER_RE 会把正常对话也过滤掉。
+            if name in ALWAYS_ON_BUILTIN_SKILLS or (tools_on and builtin_skill_relevant(name, query)):
+                entries.append((item.get("title") or item.get("id") or "Skill", item.get("content") or ""))
+        for item in installed_items:
+            skill_id = str(item.get("id") or "")
+            if not skill_id:
+                continue
+            # 风格库生成的 Skill 只在用户手动挂载时生效（老板 2026-11-02：风格会越攒越多，
+            # 全量自动注入会互相混淆，用户还以为「没用到的风格也在影响出图」）。
+            if str(item.get("source") or "") == "style":
+                continue
+            text = _installed_text(item)
+            if text:
+                entries.append((item.get("title") or skill_id, text))
     parts = []
     used = 0
     for title, text in entries:
@@ -9963,6 +10015,25 @@ def installed_skills_prompt_block(query=None):
         "\n\n以下是可用的 Skill 文档（含随程序内置的办公 Skill），请严格遵守其中的风格与流程要求：\n\n"
         + "\n\n".join(parts)
     )
+
+
+def effective_enabled_skills(payload, conversation=None):
+    """请求显式带了 enabled_skills 就以它为准；None 时回退到会话持久化值。"""
+    value = getattr(payload, "enabled_skills", None)
+    if value is None and isinstance(conversation, dict) and isinstance(conversation.get("enabled_skills"), list):
+        value = conversation.get("enabled_skills")
+    return _normalize_enabled_skill_ids(value)
+
+
+def payload_skills_prompt_block(payload, query=None, conversation=None):
+    enabled = effective_enabled_skills(payload, conversation)
+    if enabled is None:
+        return installed_skills_prompt_block(query)
+    try:
+        return installed_skills_prompt_block(query, enabled_skills=enabled)
+    except TypeError:
+        # 兼容测试里只接一个参数的 monkeypatch
+        return installed_skills_prompt_block(query)
 
 
 # --- 对话上下文压缩 + 主动激活 Skill（聊天 Agent 的 / 命令）---
@@ -10089,13 +10160,16 @@ def chat_agent_system_prompt(payload, conversation):
     profile_block = agent_profile_block()
     if profile_block:
         parts.append(profile_block)
-    skill_block = installed_skills_prompt_block() + agent_file_capability_block()
+    enabled = effective_enabled_skills(payload, conversation)
+    skill_block = payload_skills_prompt_block(payload, conversation=conversation) + agent_file_capability_block()
     if skill_block:
         parts.append(skill_block)
-    active = (conversation or {}).get("active_skill")
-    if isinstance(active, dict) and active.get("text"):
-        title = active.get("title") or active.get("id") or "Skill"
-        parts.append(f"用户本次会话已主动激活 Skill：{title}。优先依据其指引回应：\n### Skill: {title}\n{active['text']}")
+    # 显式传了 enabled_skills 时，启用列表是唯一事实来源；旧的 active_skill 只用于兼容未传列表的老客户端。
+    if enabled is None:
+        active = (conversation or {}).get("active_skill")
+        if isinstance(active, dict) and active.get("text"):
+            title = active.get("title") or active.get("id") or "Skill"
+            parts.append(f"用户本次会话已主动激活 Skill：{title}。优先依据其指引回应：\n### Skill: {title}\n{active['text']}")
     return "\n\n".join(parts)
 
 
@@ -18108,7 +18182,7 @@ async def build_chat_text_reply_with_tools(payload, conversation, provider_cfg, 
         for item in window[-6:]
         if isinstance(item, dict) and item.get("role") == "user"
     )
-    _system = agent_profile_block() + chat_system_prompt(payload) + installed_skills_prompt_block(_recent_user) + agent_file_capability_block()
+    _system = agent_profile_block() + chat_system_prompt(payload) + payload_skills_prompt_block(payload, _recent_user, conversation) + agent_file_capability_block()
     upstream_messages = [{"role": "system", "content": _system + AGENT_TOOLS_SYSTEM_HINT + agent_always_on_hints()}]
     for item in window:
         msg = upstream_message_from_record(item)
@@ -20135,6 +20209,517 @@ async def skills_installed():
             s["tags"] = _tags
             s["category"] = skill_category(_tags)
     return {"skills": skills, "count": len(skills), "taxonomy": skill_taxonomy_meta()}
+
+
+# ---------------- 本地自建 Skill：ZIP 导入 + 进度 + AI 校验修复 ----------------
+SKILL_ZIP_MAX_BYTES = 20 * 1024 * 1024
+SKILL_ZIP_MAX_UNCOMPRESSED = 60 * 1024 * 1024
+SKILL_ZIP_MAX_FILES = 200
+SKILL_ZIP_MAX_REPAIR_ATTEMPTS = 2
+SKILL_ZIP_REPAIR_TIMEOUT = 90
+SKILL_IMPORT_TASKS: Dict[str, Dict[str, Any]] = {}
+SKILL_IMPORT_TASKS_LOCK = Lock()
+SKILL_IMPORT_WRITE_LOCK = Lock()
+
+SKILL_ZIP_REPAIR_SYSTEM_PROMPT = """你是 Infinite-Canvas 的 Skill 安装校验助手。
+请根据用户给出的 SKILL.md 草稿和问题清单，修复其中的格式/内容错误，输出一份可直接安装的完整 SKILL.md。
+要求：
+1. 只输出 SKILL.md 正文 Markdown，不要解释、不要前后客套、不要代码围栏，不要输出多个版本。
+2. 保留原稿里的核心意图与可执行步骤，不要凭空编造无关内容；可以补全缺失的标题、说明、边界或示例。
+3. 正文第一行必须是一级标题（# 技能名），或使用标准的 YAML frontmatter（--- 开头，含 name 和 description，--- 结束）。
+4. 标题下方必须有清晰的用途说明和具体操作步骤；代码块必须成对闭合；不要包含控制字符。
+5. 内容尽量精炼，不超过 128 KB。"""
+
+
+class SkillZipImportError(Exception):
+    pass
+
+
+def _skill_import_update(task_id, **patch):
+    with SKILL_IMPORT_TASKS_LOCK:
+        task = SKILL_IMPORT_TASKS.get(task_id)
+        if task is not None:
+            task.update(patch)
+            task["updated_at"] = time.time()
+            if "progress" in patch:
+                try:
+                    task["progress"] = max(0, min(100, int(patch["progress"])))
+                except (TypeError, ValueError):
+                    pass
+
+
+def _skill_md_parse(text):
+    raw = str(text or "").lstrip("\ufeff")
+    lines = raw.splitlines()
+    if lines and lines[0].strip() == "---":
+        end = None
+        for i in range(1, len(lines)):
+            if lines[i].strip() in {"---", "..."}:
+                end = i
+                break
+        if end is None:
+            return {"frontmatter": {}, "body": raw, "unclosed_frontmatter": True}
+        fm = {}
+        for line in lines[1:end]:
+            line = line.strip()
+            if not line or line.startswith("#") or line.startswith("-") or ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            fm[key.strip().lower()] = value.strip().strip("\"'")
+        return {"frontmatter": fm, "body": "\n".join(lines[end + 1:]), "unclosed_frontmatter": False}
+    return {"frontmatter": {}, "body": raw, "unclosed_frontmatter": False}
+
+
+def _skill_zip_validate_markdown(text, extra_issues=None):
+    issues = []
+    for item in (extra_issues or []):
+        if item and item not in issues:
+            issues.append(str(item))
+    raw = str(text or "")
+    if not raw.strip():
+        issues.append("SKILL.md 内容为空")
+        return issues
+    if len(raw.encode("utf-8")) > SKILL_DOWNLOAD_BYTES:
+        issues.append(f"SKILL.md 超过 {SKILL_DOWNLOAD_BYTES // 1024} KB 上限")
+    if "\x00" in raw or any(ord(ch) < 32 and ch not in "\n\r\t" for ch in raw):
+        issues.append("SKILL.md 含有非法控制字符")
+    parsed = _skill_md_parse(raw)
+    if parsed.get("unclosed_frontmatter"):
+        issues.append("YAML frontmatter 没有闭合的 ---")
+        return issues
+    fm = parsed.get("frontmatter") or {}
+    body = str(parsed.get("body") or "")
+    if fm:
+        if not str(fm.get("name") or "").strip() and not str(fm.get("description") or "").strip():
+            issues.append("YAML frontmatter 缺少 name 或 description")
+        if len(re.sub(r"\s+", "", body)) < 12:
+            issues.append("frontmatter 下方缺少可执行的说明正文")
+    else:
+        lines = raw.splitlines()
+        first_index = next((i for i, ln in enumerate(lines) if ln.strip()), -1)
+        first = lines[first_index].strip() if first_index >= 0 else ""
+        if not re.match(r"^#\s+\S", first):
+            issues.append("缺少 Markdown 一级标题（首行应为 # 技能名，或使用标准 YAML frontmatter）")
+        rest = "\n".join(lines[first_index + 1:]) if first_index >= 0 else ""
+        if len(re.sub(r"\s+", "", rest)) < 12:
+            issues.append("标题下方缺少可执行的说明正文")
+    if raw.count("```") % 2:
+        issues.append("Markdown 代码块 ``` 没有成对闭合")
+    return issues
+
+
+def _skill_zip_markdown_meta(text, fallback_name=""):
+    parsed = _skill_md_parse(text)
+    fm = parsed.get("frontmatter") or {}
+    title = str(fm.get("name") or fm.get("title") or "").strip()
+    summary = str(fm.get("description") or "").strip()
+    raw = str(text or "")
+    if not title:
+        for line in raw.splitlines():
+            s = line.strip()
+            if s.startswith("# "):
+                title = re.sub(r"^#\s+", "", s)
+                break
+    title = re.sub(r"^(?:skill|技能)\s*[:：]\s*", "", title, flags=re.I).strip()
+    title = re.sub(r"[`*_]+", "", title).strip()
+    name = sanitize_asset_name(title or fallback_name or "自建 Skill", "自建 Skill")
+    if not summary:
+        for line in str(parsed.get("body") or raw).splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or s.startswith("```") or s in {"---", "..."}:
+                continue
+            summary = re.sub(r"^[-*>]\s*", "", s).strip()
+            if summary:
+                break
+    return name, summary[:200]
+
+
+def _skill_zip_strip_markdown_fence(text):
+    t = str(text or "").strip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[^\n]*\n?", "", t)
+        if t.rstrip().endswith("```"):
+            t = t.rstrip()[:-3].rstrip()
+    return t.strip()
+
+
+def _skill_zip_members(zf):
+    infos = zf.infolist()
+    if len(infos) > SKILL_ZIP_MAX_FILES:
+        raise SkillZipImportError(f"压缩包文件数超过 {SKILL_ZIP_MAX_FILES} 个，请精简后再上传")
+    members = []
+    total = 0
+    for info in infos:
+        name = str(info.filename or "").replace("\\", "/")
+        if not name or name.endswith("/") or info.is_dir():
+            continue
+        if info.flag_bits & 0x1:
+            raise SkillZipImportError("压缩包已加密，无法读取")
+        if name.startswith("/") or re.match(r"^[A-Za-z]:", name) or any(part == ".." for part in name.split("/")):
+            raise SkillZipImportError(f"压缩包内包含非法路径：{name[:120]}")
+        mode = (info.external_attr >> 16) & 0o170000
+        if mode == 0o120000:
+            raise SkillZipImportError("压缩包内包含符号链接，已拒绝安装")
+        if name.startswith("__MACOSX/") or name.rsplit("/", 1)[-1] == ".DS_Store":
+            continue
+        total += max(0, int(info.file_size or 0))
+        if total > SKILL_ZIP_MAX_UNCOMPRESSED:
+            raise SkillZipImportError(f"压缩包解压后超过 {SKILL_ZIP_MAX_UNCOMPRESSED // (1024 * 1024)} MB，请精简后再上传")
+        members.append((info, name))
+    if not members:
+        raise SkillZipImportError("压缩包里没有可读取的文件")
+    return members
+
+
+def _skill_zip_find_skill_md(members):
+    hits = [(info, name) for info, name in members if name.rsplit("/", 1)[-1].lower() == "skill.md"]
+    if not hits:
+        return None, "", members
+    hits.sort(key=lambda item: (item[1].count("/"), item[1].lower()))
+    min_depth = hits[0][1].count("/")
+    same = [item for item in hits if item[1].count("/") == min_depth]
+    if len(same) > 1:
+        raise SkillZipImportError("压缩包内包含多个同级 SKILL.md，请只打包一个 Skill")
+    info, name = hits[0]
+    base_dir = name.rsplit("/", 1)[0] if "/" in name else ""
+    return info, base_dir, members
+
+
+def _skill_zip_common_root(members):
+    names = [name for _, name in members]
+    if not names or any("/" not in name for name in names):
+        return ""
+    tops = {name.split("/", 1)[0] for name in names}
+    if len(tops) != 1:
+        return ""
+    top = next(iter(tops))
+    return top if all(name.startswith(top + "/") for name in names) else ""
+
+
+def _skill_zip_collect_text(zf, members):
+    allowed = {".md", ".mdx", ".txt", ".rst", ".html", ".htm", ".json", ".yaml", ".yml", ".csv"}
+    chunks = []
+    total = 0
+    for info, name in members:
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in allowed:
+            continue
+        try:
+            raw = zf.read(info)
+        except Exception:
+            continue
+        if len(raw) > 64000:
+            raw = raw[:64000]
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            try:
+                text = raw.decode("gb18030")
+            except Exception:
+                text = raw.decode("utf-8", errors="replace")
+        chunk = f"### 文件：{name}\n{text.strip()}"
+        if total + len(chunk) > 60000:
+            chunk = chunk[:max(0, 60000 - total)]
+        if chunk:
+            chunks.append(chunk)
+            total += len(chunk)
+        if total >= 60000 or len(chunks) >= 12:
+            break
+    return "\n\n".join(chunks)
+
+
+async def _skill_zip_repair_markdown(text, issues, context_text=""):
+    provider = pick_translate_provider()
+    if not provider:
+        return None, "", "未配置可用的对话模型，无法自动修复（请在 API 设置里配置带 Key 的对话模型）"
+    try:
+        chat_base, chat_hdrs, model = resolve_chat_provider(provider["id"], "", "")
+    except Exception as exc:
+        return None, "", f"对话通道不可用：{exc}"
+    parts = []
+    if text:
+        parts.append("【当前 SKILL.md 内容】\n" + str(text)[:60000])
+    if context_text:
+        parts.append("【压缩包内的文本材料】\n" + str(context_text)[:60000])
+    parts.append("【检测到的问题】\n" + "\n".join(f"- {x}" for x in (issues or [])))
+    body = {
+        "model": model,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": SKILL_ZIP_REPAIR_SYSTEM_PROMPT},
+            {"role": "user", "content": "\n\n".join(parts)},
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=SKILL_ZIP_REPAIR_TIMEOUT) as client:
+            response = await client.post(f"{chat_base}/chat/completions", headers=chat_hdrs, json=body)
+            response.raise_for_status()
+            data = response.json()
+    except Exception as exc:
+        return None, model, f"AI 修复调用失败：{type(exc).__name__}: {str(exc)[:200]}"
+    cleaned = _skill_zip_strip_markdown_fence(text_from_chat_response(data))
+    if not cleaned:
+        return None, model, "AI 修复返回了空内容"
+    return cleaned, model, ""
+
+
+def _skill_zip_extract(zf, members, base_dir, out_dir):
+    prefix = (base_dir + "/") if base_dir else ""
+    extracted = []
+    for info, name in members:
+        if prefix:
+            if not name.startswith(prefix):
+                continue
+            rel = name[len(prefix):]
+        else:
+            rel = name
+        rel = rel.lstrip("./")
+        parts = [p for p in rel.split("/") if p and p != "."]
+        if not parts or any(p == ".." for p in parts):
+            raise SkillZipImportError(f"压缩包内包含非法路径：{name[:120]}")
+        if parts[-1].lower() == "skill.md":
+            continue
+        dest = os.path.abspath(os.path.join(out_dir, *parts))
+        root = os.path.abspath(out_dir)
+        if os.path.commonpath([root, dest]) != root:
+            raise SkillZipImportError(f"压缩包内包含越界路径：{name[:120]}")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        try:
+            with zf.open(info) as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+        except Exception as exc:
+            raise SkillZipImportError(f"解压文件失败 {name[:80]}：{exc}")
+        extracted.append("/".join(parts))
+    return extracted
+
+
+async def run_skill_zip_import_task(task_id, filename, raw):
+    attempts = []
+    temp_dir = ""
+    backup_dir = ""
+    target_dir = ""
+    phase = "读取压缩包"
+    try:
+        _skill_import_update(task_id, status="running", progress=5, stage="reading", message="正在读取压缩包…")
+        try:
+            zf = zipfile.ZipFile(BytesIO(raw))
+        except zipfile.BadZipFile:
+            raise SkillZipImportError("上传的文件不是有效的 zip 压缩包")
+        with zf:
+            phase = "检查目录结构"
+            _skill_import_update(task_id, progress=12, stage="unzip", message="正在解压并检查目录结构…")
+            members = _skill_zip_members(zf)
+            skill_entry, base_dir, members = _skill_zip_find_skill_md(members)
+            context_text = ""
+            if skill_entry is None:
+                base_dir = _skill_zip_common_root(members)
+                context_text = _skill_zip_collect_text(zf, members)
+                current_text = ""
+                issues = ["压缩包内没有找到 SKILL.md（应放在压缩包根目录或单层文件夹中）"]
+                if not context_text.strip():
+                    raise SkillZipImportError("压缩包内没有找到 SKILL.md，也没有可作为内容来源的文本文件")
+            else:
+                try:
+                    raw_md = zf.read(skill_entry)
+                except Exception as exc:
+                    raise SkillZipImportError(f"读取 SKILL.md 失败：{exc}")
+                decode_issues = []
+                try:
+                    current_text = raw_md.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    decode_issues.append("SKILL.md 不是有效的 UTF-8 编码")
+                    try:
+                        current_text = raw_md.decode("gb18030")
+                    except Exception:
+                        current_text = raw_md.decode("utf-8", errors="replace")
+                if "\ufffd" in current_text:
+                    decode_issues.append("SKILL.md 包含无法解码的乱码字符")
+                issues = _skill_zip_validate_markdown(current_text, decode_issues)
+
+            phase = "校验 SKILL.md"
+            _skill_import_update(task_id, progress=35, stage="validate",
+                                 message="SKILL.md 校验通过" if not issues else f"检测到 {len(issues)} 个问题，准备调用 AI 修复…")
+            model_used = ""
+            if issues:
+                for attempt_no in range(1, SKILL_ZIP_MAX_REPAIR_ATTEMPTS + 1):
+                    _skill_import_update(
+                        task_id,
+                        progress=42 + (attempt_no - 1) * 14,
+                        stage="repair",
+                        message=f"正在调用 AI 模型诊断并修复（第 {attempt_no} 次）…",
+                        attempts=list(attempts),
+                    )
+                    repaired, model, repair_error = await _skill_zip_repair_markdown(
+                        current_text, issues, context_text)
+                    if not repaired:
+                        attempts.append({
+                            "attempt": attempt_no, "ok": False, "issues": list(issues),
+                            "model": model, "error": repair_error or "AI 修复失败",
+                        })
+                        _skill_import_update(task_id, attempts=list(attempts))
+                        raise SkillZipImportError(f"AI 自动修复失败：{repair_error or '未返回内容'}")
+                    remaining = _skill_zip_validate_markdown(repaired)
+                    attempts.append({
+                        "attempt": attempt_no, "ok": not remaining, "issues": list(issues),
+                        "remaining": list(remaining), "model": model,
+                    })
+                    current_text = repaired
+                    model_used = model or model_used
+                    issues = remaining
+                    _skill_import_update(
+                        task_id,
+                        progress=45 + attempt_no * 14,
+                        attempts=list(attempts),
+                        message="AI 修复通过校验" if not issues else "AI 修复后仍有问题，准备再次修复…",
+                    )
+                    if not issues:
+                        break
+                if issues:
+                    raise SkillZipImportError("AI 修复后仍存在问题：" + "；".join(issues[:4]))
+
+            phase = "写入 Skill 文件"
+            _skill_import_update(task_id, progress=80, stage="write", message="正在写入 Skill 文件…")
+            fallback_name = base_dir.split("/")[-1] if base_dir else re.sub(r"\.zip$", "", filename or "")
+            title, summary = _skill_zip_markdown_meta(current_text, fallback_name)
+            skill_id = "custom-" + hashlib.md5(title.encode("utf-8")).hexdigest()[:10]
+            target_dir = agent_skill_dir(skill_id)
+            os.makedirs(AGENT_SKILLS_DIR, exist_ok=True)
+            temp_dir = os.path.join(AGENT_SKILLS_DIR, f".import-{task_id}")
+            if os.path.exists(temp_dir):
+                shutil.rmtree(temp_dir, ignore_errors=True)
+            os.makedirs(temp_dir, exist_ok=True)
+            extracted = _skill_zip_extract(zf, members, base_dir, temp_dir)
+            final_text = current_text.strip() + "\n"
+            with open(os.path.join(temp_dir, "SKILL.md"), "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(final_text)
+            extracted.append("SKILL.md")
+
+            phase = "更新已安装列表"
+            _skill_import_update(task_id, progress=92, stage="install", message="正在安装并刷新 Skill 列表…")
+            with SKILL_IMPORT_WRITE_LOCK:
+                if os.path.isdir(target_dir):
+                    backup_dir = os.path.join(AGENT_SKILLS_DIR, f".backup-{task_id}")
+                    if os.path.exists(backup_dir):
+                        shutil.rmtree(backup_dir, ignore_errors=True)
+                    os.replace(target_dir, backup_dir)
+                try:
+                    os.replace(temp_dir, target_dir)
+                    temp_dir = ""
+                except Exception:
+                    if backup_dir and os.path.isdir(backup_dir) and not os.path.isdir(target_dir):
+                        os.replace(backup_dir, target_dir)
+                        backup_dir = ""
+                    raise
+                if backup_dir:
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+                    backup_dir = ""
+                index = load_installed_skills()
+                index["skills"] = [s for s in index.get("skills", [])
+                                   if str(s.get("id") or "") != skill_id]
+                flat_tags = skill_tags_cached(title, summary)
+                record = {
+                    "id": skill_id,
+                    "name": title,
+                    "title": title,
+                    "summary": summary,
+                    "repo": "",
+                    "raw_url": "",
+                    "bytes": len(final_text.encode("utf-8")),
+                    "installed_at": now_ms(),
+                    "source": "custom",
+                    "import_source": "zip",
+                    "files": sorted(set(extracted))[:80],
+                    "tags": flat_tags,
+                    "category": skill_category(flat_tags),
+                }
+                index["skills"].append(record)
+                save_installed_skills(index)
+            _skill_import_update(
+                task_id,
+                status="succeeded",
+                progress=100,
+                stage="done",
+                message="Skill 安装完成，已可用于画布 Agent",
+                attempts=list(attempts),
+                result={
+                    "skill": record,
+                    "installed": index["skills"],
+                    "attempts": list(attempts),
+                    "repaired": bool(attempts),
+                    "model": model_used,
+                },
+                error="",
+            )
+    except SkillZipImportError as exc:
+        msg = str(exc)
+        _skill_import_update(task_id, status="failed", progress=100, stage="failed",
+                             message=msg, error=msg, attempts=list(attempts))
+    except Exception as exc:
+        msg = f"安装失败：{type(exc).__name__}: {str(exc)[:300]}"
+        print(f"[skill-import] task {task_id} failed at [{phase}]: {msg}")
+        _skill_import_update(task_id, status="failed", progress=100, stage="failed",
+                             message=msg, error=msg, attempts=list(attempts))
+    finally:
+        if temp_dir and os.path.isdir(temp_dir):
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        if backup_dir and os.path.isdir(backup_dir) and target_dir and not os.path.isdir(target_dir):
+            try:
+                os.replace(backup_dir, target_dir)
+            except Exception:
+                pass
+
+
+@app.post("/api/skills/import-zip")
+async def skills_import_zip(file: UploadFile = File(...)):
+    """上传本地自建 Skill 的 zip，后台解析校验 → AI 修复 → 自动重试 → 安装。
+
+    返回 task_id，前端轮询 GET /api/skills/import-zip/{task_id} 获取全过程进度/错误/结果。
+    """
+    filename = os.path.basename(file.filename or "skill.zip")
+    if not filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="请上传 .zip 格式的 Skill 压缩包")
+    raw = await file.read(SKILL_ZIP_MAX_BYTES + 1)
+    await file.close()
+    if not raw:
+        raise HTTPException(status_code=400, detail="上传的 zip 文件为空")
+    if len(raw) > SKILL_ZIP_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=f"zip 文件不能超过 {SKILL_ZIP_MAX_BYTES // (1024 * 1024)} MB")
+    task_id = "skill_import_" + uuid.uuid4().hex
+    with SKILL_IMPORT_TASKS_LOCK:
+        now = time.time()
+        for tid in list(SKILL_IMPORT_TASKS):
+            old = SKILL_IMPORT_TASKS.get(tid) or {}
+            if old.get("status") in {"succeeded", "failed"} and now - float(old.get("updated_at") or 0) > 3600:
+                SKILL_IMPORT_TASKS.pop(tid, None)
+        if len(SKILL_IMPORT_TASKS) > 50:
+            done_ids = [tid for tid, t in SKILL_IMPORT_TASKS.items()
+                        if t.get("status") in {"succeeded", "failed"}]
+            for tid in done_ids[:max(0, len(SKILL_IMPORT_TASKS) - 50)]:
+                SKILL_IMPORT_TASKS.pop(tid, None)
+        SKILL_IMPORT_TASKS[task_id] = {
+            "id": task_id,
+            "status": "queued",
+            "progress": 0,
+            "stage": "queued",
+            "message": "排队中…",
+            "filename": filename,
+            "attempts": [],
+            "error": "",
+            "result": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+    asyncio.create_task(run_skill_zip_import_task(task_id, filename, raw))
+    return {"ok": True, "task_id": task_id, "status": "queued"}
+
+
+@app.get("/api/skills/import-zip/{task_id}")
+async def skills_import_zip_status(task_id: str):
+    with SKILL_IMPORT_TASKS_LOCK:
+        task = SKILL_IMPORT_TASKS.get(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Skill 导入任务不存在或已过期")
+        return dict(task)
 
 @app.post("/api/skills/install")
 async def skills_install(payload: AgentSkillRequest):
@@ -24119,7 +24704,7 @@ async def canvas_llm_stream(task_id: str, payload: CanvasLLMRequest):
     if _profile_block:
         system_prompt = (_profile_block + "\n\n" + system_prompt).strip()
     # Skill 市场里已安装的 Skill 统一在这里注入（流式路径与非流式保持一致）
-    skill_block = installed_skills_prompt_block(canvas_llm_skill_query(payload)) + agent_file_capability_block()
+    skill_block = payload_skills_prompt_block(payload, canvas_llm_skill_query(payload)) + agent_file_capability_block()
     if skill_block:
         system_prompt = (system_prompt + skill_block).strip()
     upstream_messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
@@ -24210,6 +24795,10 @@ async def canvas_llm(payload: CanvasLLMRequest, task_id: str = ""):
     file_block = agent_files_context_block(payload.files)
     if file_block:
         payload.message = f"{payload.message}\n\n{file_block}"
+    # Skill 按启用的白名单统一注入，CLI 分支也必须拿到同一份 system_prompt
+    skill_block = payload_skills_prompt_block(payload, canvas_llm_skill_query(payload)) + agent_file_capability_block()
+    if skill_block:
+        payload.system_prompt = ((payload.system_prompt or "") + skill_block).strip()
     _provider = get_api_provider(payload.provider)
     if is_codex_provider(_provider):
         model = selected_model(payload.model, (_provider.get("chat_models") or CODEX_DEFAULT_CHAT_MODELS)[0])
@@ -24230,10 +24819,6 @@ async def canvas_llm(payload: CanvasLLMRequest, task_id: str = ""):
     _profile_block = agent_profile_block()
     if _profile_block:
         system_prompt = (_profile_block + "\n\n" + system_prompt).strip()
-    # Skill 市场里已安装的 Skill 统一在这里注入，保证「安装即生效」，并与客户端挂载的 skill 文件叠加
-    skill_block = installed_skills_prompt_block(canvas_llm_skill_query(payload)) + agent_file_capability_block()
-    if skill_block:
-        system_prompt = (system_prompt + skill_block).strip()
     tool_settings = load_agent_tools_settings()
     # 本机工具随开关；联网工具（web_search / web_read）始终在场 —— 只读联网，不碰本机，没理由关掉
     local_tools = agent_tool_schemas() if tool_settings.get("enabled") else []
@@ -26387,6 +26972,10 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
     if not conversation.get("messages"):
         conversation["title"] = display_title(payload.message)
 
+    # 启用列表由前端随每条消息上送；落一份到会话里，刷新后小抽AI 能恢复同一组胶囊。
+    if getattr(payload, "enabled_skills", None) is not None:
+        conversation["enabled_skills"] = _normalize_enabled_skill_ids(payload.enabled_skills) or []
+
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
     image_refs = image_references(refs)
     user_message = {
@@ -26562,6 +27151,9 @@ async def chat_agent_events(payload: ChatRequest, request: Request, user_id: str
             save_conversation(user_id, conversation)
     if not conversation.get("messages"):
         conversation["title"] = display_title(payload.message)
+
+    if getattr(payload, "enabled_skills", None) is not None:
+        conversation["enabled_skills"] = _normalize_enabled_skill_ids(payload.enabled_skills) or []
 
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
     image_refs = image_references(refs)

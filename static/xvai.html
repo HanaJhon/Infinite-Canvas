@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="icon" href="/static/images/logo.png?v=1.5.1" type="image/png">
+    <link rel="icon" href="/static/images/logo.png?v=1.5.2" type="image/png">
     <title>小抽AI</title>
     <script>
         (function(){
@@ -16,13 +16,13 @@
             } catch(e) {}
         })();
     </script>
-    <script src="/static/vendor/js/tailwindcss-cdn.js?v=1.5.1.1767196800"></script>
-    <script src="/static/vendor/js/lucide.js?v=1.5.1.1767196800"></script>
-    <script src="/static/js/theme.js?v=1.5.1.1794556649"></script>
-    <script src="/static/js/i18n.js?v=1.5.1.1797324371"></script>
-    <link rel="stylesheet" href="/static/css/xvai-agent.css?v=1.5.1.1794811135">
+    <script src="/static/vendor/js/tailwindcss-cdn.js?v=1.5.2.1767196800"></script>
+    <script src="/static/vendor/js/lucide.js?v=1.5.2.1767196800"></script>
+    <script src="/static/js/theme.js?v=1.5.2.1794556649"></script>
+    <script src="/static/js/i18n.js?v=1.5.2.1797385258"></script>
+    <link rel="stylesheet" href="/static/css/xvai-agent.css?v=1.5.2.1797388273">
     <style>
-        @import url('/static/vendor/css/fonts.css?v=1.5.1.1767196800');
+        @import url('/static/vendor/css/fonts.css?v=1.5.2.1767196800');
         /* 配色照 wuu（github.com/blueberrycongee/wuu）：整套中性灰阶，强调色就是墨色本身，
            没有彩色 accent；圆角 12/16/20、发丝级边框、极淡的多层阴影。 */
         :root {
@@ -109,6 +109,25 @@
         .xv-skill-search button { height:26px; padding:0 10px; border-radius:9px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:10px; font-weight:700; cursor:pointer; flex:0 0 auto; }
         .xv-skill-create { display:flex; flex-direction:column; gap:6px; }
         .xv-skill-create textarea { resize:vertical; }
+        .xv-skill-import { display:flex; flex-direction:column; gap:5px; padding-top:2px; }
+        .xv-skill-import-btn { height:26px; padding:0 10px; border-radius:9px; border:1px dashed var(--line); background:var(--soft); color:var(--text); font-size:10px; font-weight:700; cursor:pointer; }
+        .xv-skill-import-btn:hover { border-color:var(--strong); }
+        .xv-skill-import-box { display:flex; flex-direction:column; gap:4px; padding:7px 8px; border:1px solid var(--line); border-radius:9px; background:var(--card); font-size:9.5px; }
+        .xv-skill-import-box[hidden] { display:none; }
+        .xv-skill-import-box.is-done { border-color:rgba(16,185,129,.5); }
+        .xv-skill-import-box.is-error { border-color:rgba(239,68,68,.5); }
+        .xv-skill-import-head { display:flex; align-items:center; gap:6px; }
+        .xv-skill-import-head b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .xv-skill-import-head span { flex:0 0 auto; color:var(--muted); font-variant-numeric:tabular-nums; }
+        .xv-skill-import-track { height:6px; border-radius:999px; background:var(--line); overflow:hidden; }
+        .xv-skill-import-track i { display:block; width:0; height:100%; border-radius:inherit; background:linear-gradient(90deg,#60a5fa,#2563eb); transition:width .25s ease; }
+        .xv-skill-import-box.is-done .xv-skill-import-track i { background:#10b981; }
+        .xv-skill-import-box.is-error .xv-skill-import-track i { background:#ef4444; }
+        .xv-skill-import-msg { color:var(--muted); line-height:1.45; word-break:break-word; }
+        .xv-skill-import-box.is-error .xv-skill-import-msg { color:#b91c1c; }
+        .xv-skill-import-attempts { display:flex; flex-direction:column; gap:4px; }
+        .xv-skill-import-attempt { padding:5px 6px; border:1px solid var(--line); border-radius:7px; background:var(--soft); line-height:1.45; color:var(--muted); }
+        .xv-skill-import-attempt b { display:block; color:var(--text); font-weight:700; }
         .xv-msg-tools { display:flex; gap:6px; margin-top:6px; }
         .xv-typing { display:flex; align-items:center; gap:5px; padding:15px 16px; }
         .xv-typing span { width:6px; height:6px; border-radius:50%; background:var(--muted); animation:xvBlink 1.2s infinite ease-in-out; }
@@ -319,6 +338,7 @@
                             <button id="agentReasoningBtn" class="agent-toolbar-btn" type="button" title="思考强度 · 点击切换"><i data-lucide="brain"></i><span id="agentReasoningLabel">自动</span><i data-lucide="chevron-down"></i></button>
                                 <button id="agentSkillBtn" class="agent-toolbar-btn" type="button" title="技能 · 已安装 / 市场 / 新建" hidden><i data-lucide="sparkles"></i><span>技能</span></button>
                         </div>
+                        <div id="xvEnabledSkills" class="xv-enabled-skills" hidden></div>
                         <div id="xvStyleCard" class="xv-style-card" hidden>
                             <div class="xv-style-main">
                                 <div class="xv-style-title">风格：<span id="xvStyleName"></span></div>
@@ -366,6 +386,16 @@
                             <button type="button" class="xv-skill-tab active" data-skill-tab="installed">已安装</button>
                             <button type="button" class="xv-skill-tab" data-skill-tab="market">市场</button>
                             <button type="button" class="xv-skill-tab" data-skill-tab="create">新建</button>
+                        </div>
+                        <div class="xv-skill-import">
+                            <button type="button" class="xv-skill-import-btn" id="xvSkillImportBtn"><i data-lucide="upload"></i> 导入本地 Skill (.zip)</button>
+                            <input type="file" id="xvSkillZipInput" accept=".zip,application/zip" hidden>
+                            <div class="xv-skill-import-box" id="xvSkillImportBox" hidden>
+                                <div class="xv-skill-import-head"><b id="xvSkillImportName"></b><span id="xvSkillImportPct">0%</span></div>
+                                <div class="xv-skill-import-track"><i id="xvSkillImportFill"></i></div>
+                                <div class="xv-skill-import-msg" id="xvSkillImportMsg"></div>
+                                <div class="xv-skill-import-attempts" id="xvSkillImportAttempts"></div>
+                            </div>
                         </div>
                         <div class="xv-skill-body">
                             <div id="xvSkillInstalled" class="xv-skill-list"><div class="xv-skill-item-sub">加载中…</div></div>
@@ -428,6 +458,7 @@
     <div class="xv-hist-list" id="xvHistList"><div class="xv-hist-empty">还没有历史对话</div></div>
 </aside>
 
+<script src="/static/js/skill-market.js?v=1.5.2.1797385532"></script>
 <script>
 (function(){
     const $ = id => document.getElementById(id);
@@ -453,6 +484,7 @@
         pending: false,
         rewindId: '',
         skills: [],
+        enabledSkills: [],
         activeStyle: null,
         chatOptions: [],
         imgOptions: [],
@@ -814,6 +846,67 @@
         } catch(e){ slashSkills = []; }
         return slashSkills;
     }
+    function enabledSkillId(item){
+        return typeof item === 'string' ? item : String(item?.id || item?.name || '');
+    }
+    function enabledSkillName(item){
+        return typeof item === 'string' ? item : (item?.title || item?.name || item?.id || '');
+    }
+    function enabledSkillIds(){
+        return (Array.isArray(state.enabledSkills) ? state.enabledSkills : [])
+            .map(enabledSkillId).map(id => String(id || '').trim()).filter(Boolean);
+    }
+    function renderEnabledSkills(){
+        const box = $('xvEnabledSkills');
+        if(!box) return;
+        const list = Array.isArray(state.enabledSkills) ? state.enabledSkills : [];
+        box.hidden = !list.length;
+        box.innerHTML = list.map((item, i) => {
+            const id = enabledSkillId(item);
+            const name = enabledSkillName(item);
+            return '<span class="xv-enabled-chip" title="' + esc(id) + '"><span>' + esc(name) + '</span>'
+                + '<button class="xv-enabled-x" type="button" data-enabled-skill-remove="' + i + '" title="移除这个 Skill">×</button></span>';
+        }).join('');
+    }
+    function normalizeEnabledSkills(ids, skills){
+        const pool = Array.isArray(skills) ? skills : (slashSkills || []);
+        return (Array.isArray(ids) ? ids : []).map(raw => {
+            const id = String(raw && typeof raw === 'object' ? (raw.id || raw.name || '') : raw || '').trim();
+            if(!id) return null;
+            const found = pool.find(s => s && (s.id === id || s.name === id || s.title === id));
+            return { id: found?.id || id, name: found?.name || '', title: found?.title || found?.name || id, builtin: !!found?.builtin };
+        }).filter(Boolean);
+    }
+    function toggleEnabledSkill(skill){
+        if(!skill) return false;
+        const id = String(skill.id || skill.name || skill.title || '').trim();
+        if(!id) return false;
+        if(!Array.isArray(state.enabledSkills)) state.enabledSkills = [];
+        const idx = state.enabledSkills.findIndex(item => {
+            const itemId = enabledSkillId(item);
+            return itemId === id || itemId === skill.name || itemId === skill.title;
+        });
+        const label = skill.title || skill.name || id;
+        if(idx >= 0){
+            state.enabledSkills.splice(idx, 1);
+            renderEnabledSkills();
+            setHint(`已取消启用 Skill「${label}」`);
+            return false;
+        }
+        state.enabledSkills.push({ id, name: skill.name || '', title: label, builtin: !!skill.builtin });
+        renderEnabledSkills();
+        setHint(`已启用 Skill「${label}」，发送消息时会一并提供给模型`);
+        return true;
+    }
+    $('xvEnabledSkills')?.addEventListener('click', ev => {
+        const btn = ev.target.closest('[data-enabled-skill-remove]');
+        if(!btn || !Array.isArray(state.enabledSkills)) return;
+        const idx = Number(btn.dataset.enabledSkillRemove);
+        if(!Number.isFinite(idx)) return;
+        const removed = state.enabledSkills.splice(idx, 1)[0];
+        renderEnabledSkills();
+        if(removed) setHint(`已移除 Skill「${enabledSkillName(removed)}」`);
+    });
     function renderSlashPalette(){
         if(!slashItems.length){ closeSlashPalette(); return; }
         slashEl.innerHTML = '<div class="xv-slash-head">可调用指令</div>' + slashItems.map((it, i) =>
@@ -832,13 +925,14 @@
             { label:'压缩上下文', desc:'只留最近几条对话，早期的折叠成一行说明', insert:'/compress', keys:'compress 压 压缩' },
             { label:'清空上下文', desc:'清空本次对话记录（Skill 与附件不受影响）', clear:true, keys:'clear 清 清空' }
         ].filter(b => !q || b.label.toLowerCase().includes(q) || b.keys.includes(q));
+        const enabledIds = new Set(enabledSkillIds());
         slashItems = builtins.concat(skills
             .filter(s => !q || String(s.name || s.title || s.id || '').toLowerCase().includes(q))
             .slice(0, 10)
-            .map(s => ({ label: s.title || s.name || s.id, id: s.id,
-                         desc: (s.builtin ? '内置技能 · ' : '') + '激活这个 Skill',
-                         insert: '/skill ' + (s.name || s.id) })));
-        slashItems.push({ label: '关闭主动 Skill', desc: '/skill off', insert: '/skill off' });
+            .map(s => ({ label: s.title || s.name || s.id, id: s.id, name: s.name || s.id,
+                         title: s.title || s.name || s.id, builtin: !!s.builtin, skill: true,
+                         desc: (s.builtin ? '内置技能 · ' : '') + (enabledIds.has(String(s.id)) ? '已启用 · 点击取消' : '点击启用') })));
+        slashItems.push({ label: '清空已启用 Skill', desc: '移除输入栏上的全部 Skill 胶囊', clearSkills: true });
         // 同名 Skill 装过多次时只留一条，免得列表里两个一模一样的选项
         const seen = new Set();
         slashItems = slashItems.filter(it => (seen.has(it.label) ? false : (seen.add(it.label), true)));
@@ -855,13 +949,25 @@
             setHint('已开新对话，上下文清空了；旧对话还在「历史」里');
             return;
         }
-        // 命令必须自成一条消息（后端只认以 / 开头的整句），所以先摘掉正文末尾的 /xxx，发完再把原文放回输入栏
         const rest = readInput().replace(/(?:^|\s)\/[^\s]*$/, '').trim();
         const refs = inputRefs();
+        if(it.clearSkills){
+            setInputContent(rest, refs);
+            state.enabledSkills = [];
+            renderEnabledSkills();
+            clearStyle(false);
+            setHint('已清除启用的 Skill 与风格');
+            return;
+        }
+        if(it.skill){
+            setInputContent(rest, refs);
+            if(String(it.id || '').startsWith('style-')) activateStyleSkill(it.id, it.label);
+            else toggleEnabledSkill({ id: it.id, name: it.name, title: it.title, builtin: it.builtin });
+            return;
+        }
+        // 命令必须自成一条消息（后端只认以 / 开头的整句），所以先摘掉正文末尾的 /xxx，发完再把原文放回输入栏
         send(it.insert);
         setInputContent(rest, refs);
-        // 风格库建出来的 Skill（id = style-xxx）→ 挂成风格卡片，生图时带参考图
-        if(String(it.id || '').startsWith('style-')) activateStyleSkill(it.id, it.label);
     }
     slashEl.addEventListener('mousedown', ev => {
         const node = ev.target.closest('[data-slash]');
@@ -929,7 +1035,7 @@
         const hit = skills.find(s => s.id === arg || s.name === arg || s.title === arg);
         if(hit && String(hit.id || '').startsWith('style-')) activateStyleSkill(hit.id, hit.title || hit.name);
     }
-    $('xvStyleClear')?.addEventListener('click', () => clearStyle(true));
+    $('xvStyleClear')?.addEventListener('click', () => clearStyle(false));
     try { state.activeStyle = JSON.parse(localStorage.getItem('xvai_style') || 'null'); } catch(e) { state.activeStyle = null; }
     renderStyleCard();
 
@@ -1588,11 +1694,37 @@
         if(!state.chatProvider || !state.chatModel){ setHint('还没有可用的对话通道，先去 API 设置。'); return; }
         if(activeRun()){ setHint('这段对话还在跑：可以点发送键上方的方块停掉，或者直接新建/切换对话同时干别的。'); return; }
         const rewindId = (opts && opts.rewindId) || state.rewindId || '';
-        // /skill 命令：不管从 / 面板选还是手打，都把风格卡片挂起来（后端只负责注入 Skill 文本）
+        // /skill 命令：本地启用/取消 Skill 并显示胶囊，不把命令本身发给模型
         if(/^\/skill\b/i.test(text)){
             const arg = text.replace(/^\/skill\s*/i, '').trim();
-            if(!arg || /^(off|clear|exit|关闭)$/i.test(arg)) clearStyle(false);
-            else activateStyleFromArg(arg);
+            if(!arg || /^(off|clear|exit|关闭)$/i.test(arg)){
+                clearStyle(false);
+                state.enabledSkills = [];
+                renderEnabledSkills();
+                if(message == null) clearInput();
+                setHint('已清除启用的 Skill 与风格');
+                return;
+            }
+            const skills = await loadSlashSkills();
+            const hit = skills.find(s => s.id === arg || s.name === arg || s.title === arg);
+            if(hit && String(hit.id || '').startsWith('style-')){
+                if(message == null) clearInput();
+                await activateStyleSkill(hit.id, hit.title || hit.name);
+                return;
+            }
+            if(!hit){
+                if(message == null) clearInput();
+                setHint(`未找到 Skill「${arg}」，请先用 / 选择已安装 Skill`);
+                return;
+            }
+            if(!enabledSkillIds().includes(String(hit.id))){
+                if(!Array.isArray(state.enabledSkills)) state.enabledSkills = [];
+                state.enabledSkills.push({ id: hit.id, name: hit.name || '', title: hit.title || hit.name || hit.id, builtin: !!hit.builtin });
+                renderEnabledSkills();
+            }
+            if(message == null) clearInput();
+            setHint(`已启用 Skill「${hit.title || hit.name || hit.id}」，发送消息时会一并提供给模型`);
+            return;
         }
         const refs = inputRefs();
         if(message == null) clearInput();
@@ -1624,6 +1756,7 @@
                 quality: state.params.quality || 'auto',
                 reasoning_effort: (String(state.params.think || 'auto') !== 'auto') ? state.params.think : '',
                 mode: 'agent',
+                enabled_skills: enabledSkillIds(),
                 reference_images: [
                     ...((state.activeStyle && state.activeStyle.urls) || []).map((url, i) =>
                         ({ url, name: `${(state.activeStyle && state.activeStyle.name) || 'style'}-${i + 1}.png`, kind:'image' })),
@@ -1745,6 +1878,9 @@
             state.convId = conv.id || id;
             localStorage.setItem('xvai_conv_id', state.convId);
             state.messages = normalizeMessages(conv.messages);
+            const enabledIds = Array.isArray(conv.enabled_skills) ? conv.enabled_skills : [];
+            state.enabledSkills = enabledIds.length ? normalizeEnabledSkills(enabledIds, await loadSlashSkills()) : [];
+            renderEnabledSkills();
             syncRunState();
             renderThread();
             renderOutputs();
@@ -1773,8 +1909,10 @@
         state.convId = '';
         state.newKey = 'new#' + (++newSeq);
         state.messages = [];
+        state.enabledSkills = [];
         localStorage.removeItem('xvai_conv_id');
         clearInput();
+        renderEnabledSkills();
         syncRunState();
         renderThread();
         renderOutputs();
@@ -2006,6 +2144,63 @@
             setHint(`已保存并安装「${name}」，Agent 每轮都会读到它`);
         } catch(err){ setHint(err.message || '保存失败'); }
     }
+    function xvImportAttemptsHtml(task){
+        const attempts = (task && Array.isArray(task.attempts)) ? task.attempts : [];
+        if(!attempts.length) return '';
+        return attempts.map(a => {
+            const title = `第 ${a.attempt || '?'} 次 AI 修复` + (a.model ? ` · ${a.model}` : '');
+            const lines = [];
+            if(a.issues && a.issues.length) lines.push(`检测到的问题：${a.issues.map(esc).join('；')}`);
+            if(a.remaining && a.remaining.length) lines.push(`修复后仍存在：${a.remaining.map(esc).join('；')}`);
+            if(a.error) lines.push(esc(String(a.error)));
+            return `<div class="xv-skill-import-attempt"><b>${a.ok ? '✓ ' : '✗ '}${esc(title)}</b>${lines.length ? lines.join('<br>') : ''}</div>`;
+        }).join('');
+    }
+    function setXvImportPanel(fileName, percent, stage, message, task){
+        const box = $('xvSkillImportBox');
+        if(!box) return;
+        box.hidden = false;
+        box.classList.toggle('is-done', stage === 'done');
+        box.classList.toggle('is-error', stage === 'failed');
+        const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+        const skill = task && task.result && task.result.skill;
+        $('xvSkillImportName').textContent = (skill && (skill.title || skill.name)) || fileName || 'Skill';
+        $('xvSkillImportPct').textContent = pct + '%';
+        $('xvSkillImportFill').style.width = pct + '%';
+        $('xvSkillImportMsg').textContent = message || '';
+        $('xvSkillImportAttempts').innerHTML = xvImportAttemptsHtml(task);
+    }
+    let xvImportJob = null;
+    function importXvSkillZip(file){
+        if(!file) return;
+        if(!window.SkillMarket || typeof window.SkillMarket.importZip !== 'function'){
+            setHint('导入模块未加载，请刷新页面重试');
+            return;
+        }
+        if(xvImportJob && typeof xvImportJob.cancel === 'function') xvImportJob.cancel();
+        setXvImportPanel(file.name, 0, 'upload', '正在上传 Skill 压缩包…', null);
+        xvImportJob = window.SkillMarket.importZip(file, {
+            onProgress(info){
+                setXvImportPanel(file.name, info.percent, info.stage, info.message, info.task);
+            },
+            onDone(task){
+                xvImportJob = null;
+                const result = (task && task.result) || {};
+                if(Array.isArray(result.installed)) skillInstalled = result.installed;
+                renderInstalledSkills();
+                setXvImportPanel(file.name, 100, 'done', (task && task.message) || 'Skill 导入成功', task);
+                const skill = result.skill || {};
+                setHint(`已导入并安装「${skill.title || skill.name || file.name}」，下一句起就会生效`);
+                window.dispatchEvent(new CustomEvent('ic-skills-updated', { detail:{ skill } }));
+            },
+            onError(info){
+                xvImportJob = null;
+                const msg = (info && info.message) || 'Skill 导入失败';
+                setXvImportPanel(file.name, 100, 'failed', msg, info && info.task);
+                setHint('导入失败：' + String(msg).slice(0, 180));
+            }
+        });
+    }
     function bindSkillPanel(){
         $('agentSkillBtn').addEventListener('click', ev => {
             ev.stopPropagation();
@@ -2042,6 +2237,14 @@
             if(ev.key === 'Enter'){ ev.preventDefault(); loadMarketSkills(($('xvSkillQuery').value || '').trim()); }
         });
         $('xvSkillCreateBtn').addEventListener('click', createSkillEditor);
+        $('xvSkillImportBtn')?.addEventListener('click', () => {
+            const input = $('xvSkillZipInput');
+            if(input){ input.value = ''; input.click(); }
+        });
+        $('xvSkillZipInput')?.addEventListener('change', ev => {
+            const file = ev.target.files && ev.target.files[0];
+            if(file) importXvSkillZip(file);
+        });
     }
 
 
