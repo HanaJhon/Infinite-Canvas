@@ -16485,7 +16485,7 @@ function splitNodePoll(nodeId, taskId, startedAt){
             else if(progress.phase === 'done') ratio = 1;
             live.splitProgressText = progress.message || tr('smart.splitLayersWorking');
             live.splitProgressRatio = ratio;
-            render();
+            splitNodeSyncProgressUi(live);
             if(task.status === 'succeeded'){
                 const result = task.result || {};
                 const layers = Array.isArray(result?.layers) ? result.layers.slice() : [];
@@ -16516,6 +16516,19 @@ function splitNodePoll(nodeId, taskId, startedAt){
         setTimeout(tick, SPLIT_NODE_POLL_MS);
     };
     setTimeout(tick, SPLIT_NODE_POLL_MS);
+}
+
+// 拆分任务轮询只更新该卡片里的进度骨架：整画布 render() 会每 1.2s 重建所有卡片 DOM，
+// 打断其他卡片的拖拽/输入/任务部署。只有终态（完成/失败/超时）才需要整画布 render。
+function splitNodeSyncProgressUi(node){
+    if(!node) return;
+    const el = world.querySelector(`.image-node[data-id="${CSS.escape(node.id)}"]`);
+    if(!el) return;
+    const ratio = Math.max(0.05, Math.min(1, Number(node.splitProgressRatio) || 0.08));
+    const skeleton = el.querySelector('.split-node-skeleton');
+    if(skeleton) skeleton.style.setProperty('--split-node-progress', `${(ratio * 100).toFixed(1)}%`);
+    const label = el.querySelector('.split-node-loading > span:last-child');
+    if(label) label.textContent = node.splitProgressText || tr('smart.splitLayersAnalyzing');
 }
 
 // 双击（仅完成态）打开完整面板：记录优先，其次用节点里存的结果还原
@@ -28803,7 +28816,7 @@ shell.onmousedown = e => {
         return;
     }
     if(zoomPreviewState && e.button === 0 && !e.target.closest('.composer,.smart-back,.asset-panel,.asset-toggle,.agent-panel,.agent-toggle,.inspire-panel,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.image-edit-modal,.create-menu,.smart-minimap')) return;
-    if(e.target.closest('.image-node,.composer,.smart-back,.asset-panel,.asset-toggle,.agent-panel,.agent-toggle,.inspire-panel,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.create-menu,.smart-minimap')) return;
+    if(e.target.closest('.image-node,.composer,.smart-back,.connection-layer,.asset-panel,.asset-toggle,.agent-panel,.agent-toggle,.inspire-panel,.smart-log-toggle,.smart-shortcut-toggle,.smart-workflow-toggle,.log-modal,.shortcut-modal,.create-menu,.smart-minimap')) return;
     closeCreateMenu();
     if(e.button === 0 && e.shiftKey){
         e.preventDefault();

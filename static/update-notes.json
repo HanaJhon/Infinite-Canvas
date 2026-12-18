@@ -1,31 +1,16 @@
 {
-  "version": "1.5.2",
-  "updated_at": "2026-12-16 11:40",
+  "version": "1.5.3",
+  "updated_at": "2026-12-18 10:38",
   "items": [
     {
-      "type": "feature",
-      "text": "本地 Skill ZIP 导入：Skill 市场与小抽AI 可直接导入本地 Skill",
-      "detail": "上传 zip 后自动校验并解析 SKILL.md，缺失或格式有问题时用已配置对话模型自动修复（最多 2 次），实时显示进度与修复记录；安装后 Skill 列表立即刷新。"
-    },
-    {
-      "type": "feature",
-      "text": "输入栏 `/` 启用 Skill：画布卡片、Agent 面板与小抽AI 统一支持",
-      "detail": "输入 / 选择 Skill 后显示可单独移除的胶囊，启用状态在当前会话内保持，默认不启用任何 Skill；发送消息时附带 enabled_skills 列表。"
-    },
-    {
-      "type": "feature",
-      "text": "后端只按启用列表注入 Skill 内容",
-      "detail": "显式传递 enabled_skills 时仅解析并注入对应 Skill 到系统提示词，未启用或未知 Skill 不注入；未传字段时兼容旧客户端。"
+      "type": "fix",
+      "text": "拆分图层任务运行时不再阻塞其他卡片操作",
+      "detail": "拆分任务轮询改为只更新当前拆分卡片的进度，不再反复重建整张画布的卡片 DOM；其他卡片可以正常拖拽、编辑和部署新任务。"
     },
     {
       "type": "fix",
-      "text": "修复画布卡片输入栏无法用 `/` 启用/取消 Skill",
-      "detail": "画布卡片 composer 的提示词输入框现已接入 Slash Skill 候选面板、键盘选择与启用胶囊，并会把启用列表传给 /api/canvas-llm。"
-    },
-    {
-      "type": "feature",
-      "text": "Agent 生图任务卡片自动居中并避让已有卡片",
-      "detail": "Agent 发送生图任务时，生图占位卡片优先出现在当前画布区域中心，中心被占用时向周围寻找空位，始终与其他卡片保持间距不重叠。"
+      "text": "修复点击卡片连线中间「×」无法删除连线",
+      "detail": "点击连线层时不再触发画布框选并在 click 前重建 SVG，连线中间的控制点可正常删除对应连线。"
     }
   ]
 }
