@@ -1214,7 +1214,9 @@ def _load_api_env_values():
                 if env_key not in values:
                     values[env_key] = value.strip().strip('"').strip("'")
     except Exception:
-        values = {}
+        _API_ENV_CACHE["key"] = None
+        _API_ENV_CACHE["values"] = {}
+        return {}
     _API_ENV_CACHE["key"] = key
     _API_ENV_CACHE["values"] = values
     return values
@@ -5232,8 +5234,12 @@ def load_history_records():
         with open(HISTORY_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
+        _HISTORY_READ_CACHE["key"] = None
+        _HISTORY_READ_CACHE["data"] = None
         return []
     if not isinstance(data, list):
+        _HISTORY_READ_CACHE["key"] = None
+        _HISTORY_READ_CACHE["data"] = None
         return []
     _HISTORY_READ_CACHE["key"] = key
     _HISTORY_READ_CACHE["data"] = data
