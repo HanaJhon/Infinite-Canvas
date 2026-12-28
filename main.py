@@ -5490,16 +5490,31 @@ def cleanup_expired_canvas_trash():
                 continue
 
 def iter_canvas_records(include_deleted=False):
-    cleanup_expired_canvas_trash()
+    cutoff = now_ms() - CANVAS_TRASH_RETENTION_MS
     records = []
-    for filename in os.listdir(CANVAS_DIR):
+    with CANVAS_LOCK:
+        entries = os.listdir(CANVAS_DIR)
+    for filename in entries:
         if not filename.endswith(".json"):
             continue
+        path = os.path.join(CANVAS_DIR, filename)
         try:
-            with open(os.path.join(CANVAS_DIR, filename), 'r', encoding='utf-8') as f:
+            with open(path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
         except Exception:
             continue
+        deleted_at = None
+        try:
+            deleted_at = int(data.get("deleted_at") or 0)
+        except Exception:
+            pass
+        if deleted_at and deleted_at < cutoff:
+            try:
+                with CANVAS_LOCK:
+                    os.remove(path)
+                continue
+            except Exception:
+                pass
         is_deleted = bool(data.get("deleted_at"))
         if include_deleted != is_deleted:
             continue
