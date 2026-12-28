@@ -660,6 +660,41 @@ class IsolatedMain(unittest.TestCase):
         self.assertTrue(on_disk["enforce_balance"])
         self.assertTrue(on_disk["enforce_balance_migrated"])
 
+    def test_credits_concurrent_spend_current_behavior(self):
+        # 记录当前实现：spend() 的查余额、扣款、落账不是跨线程原子；
+        # 余额只够 5 次时并发 10 次会全部 charged=True，最终余额被夹到 0。
+        # 这是既有行为（不是本次要修的点），只钉住现状，避免缓存类优化意外改变它。
+        import threading
+
+        store = main._credits_store
+        store.save_settings(
+            {
+                "enforce_balance": True,
+                "auto_deduct": True,
+                "models": {"p::img": {"kind": "image", "per_image": 1.0}},
+            }
+        )
+        uid = self.member["id"]
+        store.adjust(uid, 5.0, "topup", "admin", "topup")
+        results = []
+
+        def worker():
+            results.append(
+                store.spend(
+                    uid,
+                    {"model": "img", "provider": "p", "kind": "image", "count": 1},
+                )
+            )
+
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        charged = sum(1 for r in results if r.get("charged"))
+        self.assertEqual(charged, 10)
+        self.assertEqual(store.balance(uid), 0.0)
+
     def test_credits_http_balance_and_ledger(self):
         out = self.get_json("/api/credits/balance", headers=self.member_headers())
         self.assertEqual(list(out.keys()), ["balance"])
