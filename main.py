@@ -1187,10 +1187,21 @@ def volcengine_access_key_env():
 def volcengine_secret_key_env():
     return "VOLCENGINE_SECRET_ACCESS_KEY"
 
-def read_api_env_value(key: str) -> str:
-    key = str(key or "").strip()
-    if not key or not os.path.exists(API_ENV_FILE):
-        return ""
+_API_ENV_CACHE: Dict[str, Any] = {"key": None, "values": {}}
+
+
+def _load_api_env_values():
+    """解析 API/.env 为 dict；按 (path, mtime_ns, size) 失效，外部改文件仍立即生效。"""
+    try:
+        stat = os.stat(API_ENV_FILE)
+        key = (API_ENV_FILE, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        _API_ENV_CACHE["key"] = None
+        _API_ENV_CACHE["values"] = {}
+        return {}
+    if _API_ENV_CACHE["key"] == key:
+        return _API_ENV_CACHE["values"]
+    values = {}
     try:
         with open(API_ENV_FILE, "r", encoding="utf-8-sig") as f:
             for raw_line in f.read().splitlines():
@@ -1198,11 +1209,22 @@ def read_api_env_value(key: str) -> str:
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 env_key, value = line.split("=", 1)
-                if env_key.strip() == key:
-                    return value.strip().strip('"').strip("'")
+                env_key = env_key.strip()
+                # 原实现按顺序返回第一条匹配；dict 仅收第一条以保持同键多行语义
+                if env_key not in values:
+                    values[env_key] = value.strip().strip('"').strip("'")
     except Exception:
+        values = {}
+    _API_ENV_CACHE["key"] = key
+    _API_ENV_CACHE["values"] = values
+    return values
+
+
+def read_api_env_value(key: str) -> str:
+    key = str(key or "").strip()
+    if not key:
         return ""
-    return ""
+    return _load_api_env_values().get(key, "")
 
 def provider_env_key_value(provider_id: str) -> str:
     provider_id = str(provider_id or "").strip().lower()

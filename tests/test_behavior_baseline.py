@@ -580,6 +580,27 @@ class IsolatedMain(unittest.TestCase):
             self.assertEqual(out3["providers"][0]["name"], "Stub2")
             self.assertEqual(out3["providers"][0]["image_models"], ["img-2"])
 
+    def test_read_api_env_value_semantics(self):
+        # .env 解析语义：同键多行取第一条；去引号；注释跳过；外部改写/删除立即生效。
+        Path(main.API_ENV_FILE).parent.mkdir(parents=True, exist_ok=True)
+        Path(main.API_ENV_FILE).write_text(
+            'A=first\nA=second\nB="quoted"\n# C=3\nD=\'sq\'\nE=val=with=eq\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(main.read_api_env_value("A"), "first")
+        self.assertEqual(main.read_api_env_value("B"), "quoted")
+        self.assertEqual(main.read_api_env_value("C"), "")
+        self.assertEqual(main.read_api_env_value("D"), "sq")
+        self.assertEqual(main.read_api_env_value("E"), "val=with=eq")
+        self.assertEqual(main.read_api_env_value(""), "")
+        self.assertEqual(main.read_api_env_value("missing"), "")
+
+        Path(main.API_ENV_FILE).write_text("A=changed\n", encoding="utf-8")
+        self.assertEqual(main.read_api_env_value("A"), "changed")
+
+        os.remove(main.API_ENV_FILE)
+        self.assertEqual(main.read_api_env_value("A"), "")
+
     def test_load_api_providers_monkeypatch_entry_stays(self):
         # 现有测试会直接替换 main.load_api_providers，这里钉住这个可替换入口
         original = main.load_api_providers
