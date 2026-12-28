@@ -263,6 +263,8 @@ _TASK_CHARGE_PATHS = (
     "/api/hy3d-tasks",
 )
 _TASK_CHARGES: Dict[str, Dict[str, Any]] = {}
+_TASK_CHARGES_LOCK = Lock()
+_TASK_CHARGES_MAX = 1000
 
 
 def _refund_usage(uid: str, credits: float, why: str) -> None:
@@ -279,12 +281,20 @@ def _refund_usage(uid: str, credits: float, why: str) -> None:
 
 def _remember_task_charge(task_id: str, uid: str, credits: float, path: str) -> None:
     if task_id and uid and credits and credits > 0:
-        _TASK_CHARGES[task_id] = {"uid": uid, "credits": credits, "path": path}
+        with _TASK_CHARGES_LOCK:
+            # 成功任务不会走 _refund_task_charge()；给内存表设上限并按插入顺序淘汰最旧条目，
+            # 避免长跑进程里 _TASK_CHARGES 无限增长。超限后被淘汰的只是“失败退款”兜底记录，
+            # 不影响任务本身的结果与积分已扣状态。
+            if task_id not in _TASK_CHARGES:
+                while len(_TASK_CHARGES) >= _TASK_CHARGES_MAX:
+                    _TASK_CHARGES.pop(next(iter(_TASK_CHARGES)), None)
+            _TASK_CHARGES[task_id] = {"uid": uid, "credits": credits, "path": path}
 
 
 def _refund_task_charge(task_id: str) -> None:
     """任务失败：把该任务预扣的积分退回去（幂等，退过就从表里删掉）。"""
-    info = _TASK_CHARGES.pop(str(task_id or ""), None)
+    with _TASK_CHARGES_LOCK:
+        info = _TASK_CHARGES.pop(str(task_id or ""), None)
     if not info:
         return
     _refund_usage(info.get("uid", ""), float(info.get("credits") or 0),
