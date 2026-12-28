@@ -30,7 +30,7 @@ import functools
 import html
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional, Tuple
-from threading import Lock, Thread
+from threading import Lock, Thread, get_ident
 from concurrent.futures import ThreadPoolExecutor
 import httpx
 from PIL import Image, ImageOps, ImageFilter, ImageDraw, ImageChops
@@ -5201,6 +5201,31 @@ def comfy_class_is_debug_text(class_type):
     ct = str(class_type or "").lower()
     return bool(ct) and any(h in ct for h in COMFY_DEBUG_TEXT_CLASS_HINTS)
 
+def _atomic_write_json(path, payload, indent=2):
+    """同目录临时文件 + os.replace 原子写；参考 auth.py 对 Windows 瞬时占用做短重试。"""
+    # 每线程唯一临时名：多作者并发时不互相覆盖/抢同一个 .tmp（Windows 上会 WinError 5）
+    tmp = f"{path}.{os.getpid()}.{get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=indent)
+        last = None
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as exc:
+                last = exc
+                time.sleep(0.05 * (attempt + 1))
+        raise last
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        raise
+
+
 def save_to_history(record):
     with HISTORY_LOCK:
         history = []
@@ -5212,8 +5237,7 @@ def save_to_history(record):
         if "timestamp" not in record:
             record["timestamp"] = time.time()
         history.insert(0, record)
-        with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
-            json.dump(history[:5000], f, ensure_ascii=False, indent=4)
+        _atomic_write_json(HISTORY_FILE, history[:5000], indent=4)
 
 
 _HISTORY_READ_CACHE: Dict[str, Any] = {"key": None, "data": None}
@@ -5231,8 +5255,9 @@ def _load_history_records():
     if _HISTORY_READ_CACHE["key"] == key and _HISTORY_READ_CACHE["data"] is not None:
         return list(_HISTORY_READ_CACHE["data"])
     try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        with HISTORY_LOCK:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
     except Exception:
         _HISTORY_READ_CACHE["key"] = None
         _HISTORY_READ_CACHE["data"] = None
@@ -5331,8 +5356,7 @@ def canvas_path(canvas_id):
 def save_canvas(canvas):
     canvas["updated_at"] = now_ms()
     with CANVAS_LOCK:
-        with open(canvas_path(canvas["id"]), 'w', encoding='utf-8') as f:
-            json.dump(canvas, f, ensure_ascii=False, indent=2)
+        _atomic_write_json(canvas_path(canvas["id"]), canvas, indent=2)
 
 def normalize_canvas_kind(kind="classic"):
     return "smart" if str(kind or "").strip().lower() == "smart" else "classic"
@@ -5486,8 +5510,9 @@ def load_canvas(canvas_id):
     path = canvas_path(canvas_id)
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="画布不存在")
-    with open(path, 'r', encoding='utf-8') as f:
-        canvas = json.load(f)
+    with CANVAS_LOCK:
+        with open(path, 'r', encoding='utf-8') as f:
+            canvas = json.load(f)
     if canvas.get("deleted_at"):
         raise HTTPException(status_code=404, detail="画布已在回收站")
     return canvas
@@ -5496,8 +5521,9 @@ def load_canvas_any(canvas_id):
     path = canvas_path(canvas_id)
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="画布不存在")
-    with open(path, 'r', encoding='utf-8') as f:
-        return json.load(f)
+    with CANVAS_LOCK:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
 
 CANVAS_COLORS = {"", "red", "orange", "amber", "green", "teal", "blue", "violet", "pink", "slate"}
 
@@ -27668,8 +27694,7 @@ async def delete_history(req: DeleteHistoryRequest):
                 else:
                     new_history.append(item)
             if target_record:
-                with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
-                    json.dump(new_history, f, ensure_ascii=False, indent=4)
+                _atomic_write_json(HISTORY_FILE, new_history, indent=4)
 
         if target_record:
             for img_url in target_record.get("images", []):

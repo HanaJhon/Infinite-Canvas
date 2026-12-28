@@ -54,9 +54,11 @@ def main():
     out_dir = ROOT / "output" / "baseline"
     out_dir.mkdir(parents=True, exist_ok=True)
     behavior_file = ROOT / "tests" / "test_behavior_baseline.py"
+    safety_files = sorted((ROOT / "tests").glob("test_safety_*.py"))
     original_results = []
     tests = sorted(
-        p for p in (ROOT / "tests").glob("test_*.py") if p != behavior_file
+        p for p in (ROOT / "tests").glob("test_*.py")
+        if p != behavior_file and p not in safety_files
     )
     for path in tests:
         r = run_one(path)
@@ -79,6 +81,25 @@ def main():
     behavior_passed = behavior_total if baseline["exit"] == 0 else 0
     behavior_failed = behavior_total - behavior_passed
 
+    safety = []
+    for safety_file in safety_files:
+        safety_run = run_one(safety_file)
+        (out_dir / f"run_{safety_file.name}.log").write_text(
+            safety_run["stdout"] + "\n--- STDERR ---\n" + safety_run["stderr"],
+            encoding="utf-8",
+        )
+        sm = re.search(r"Ran (\d+) tests?", safety_run["stderr"])
+        safety_total = int(sm.group(1)) if sm else 0
+        safety_passed = safety_total if safety_run["exit"] == 0 else 0
+        safety.append({
+            "total": safety_total,
+            "passed": safety_passed,
+            "failed": safety_total - safety_passed,
+            "exit": safety_run["exit"],
+            "seconds": safety_run["seconds"],
+            "file": safety_file.name,
+        })
+
     original_passed = sum(1 for r in original_results if r["exit"] == 0)
     original_failed = len(original_results) - original_passed
     behavior = {
@@ -96,6 +117,7 @@ def main():
             "failed": original_failed,
         },
         "behavior": behavior,
+        "safety": safety,
         "results": [
             {k: v for k, v in r.items() if k not in ("stdout", "stderr")}
             for r in original_results
@@ -115,7 +137,8 @@ def main():
             }
         )
     )
-    return 0 if original_failed == 0 and behavior_failed == 0 else 1
+    safety_failed = sum(s["failed"] for s in safety)
+    return 0 if original_failed == 0 and behavior_failed == 0 and safety_failed == 0 else 1
 
 
 if __name__ == "__main__":
