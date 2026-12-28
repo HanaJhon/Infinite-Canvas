@@ -681,10 +681,10 @@ class IsolatedMain(unittest.TestCase):
         self.assertTrue(on_disk["enforce_balance"])
         self.assertTrue(on_disk["enforce_balance_migrated"])
 
-    def test_credits_concurrent_spend_current_behavior(self):
-        # 记录当前实现：spend() 的查余额、扣款、落账不是跨线程原子；
-        # 余额只够 5 次时并发 10 次会全部 charged=True，最终余额被夹到 0。
-        # 这是既有行为（不是本次要修的点），只钉住现状，避免缓存类优化意外改变它。
+    def test_credits_concurrent_spend_atomic(self):
+        # Bug Fix（预期中的行为修正）：spend() 的查余额、扣款、落账改为同一把锁内原子完成；
+        # 余额只够 5 次时并发 10 次应恰好 5 次成功、5 次 blocked，余额归 0 且不为负。
+        # 修复前该测试会失败（旧行为：10 次全部 charged=True，余额被夹到 0）。
         import threading
 
         store = main._credits_store
@@ -698,8 +698,10 @@ class IsolatedMain(unittest.TestCase):
         uid = self.member["id"]
         store.adjust(uid, 5.0, "topup", "admin", "topup")
         results = []
+        barrier = threading.Barrier(10)
 
         def worker():
+            barrier.wait()
             results.append(
                 store.spend(
                     uid,
@@ -713,7 +715,9 @@ class IsolatedMain(unittest.TestCase):
         for t in threads:
             t.join()
         charged = sum(1 for r in results if r.get("charged"))
-        self.assertEqual(charged, 10)
+        blocked = sum(1 for r in results if r.get("blocked"))
+        self.assertEqual(charged, 5)
+        self.assertEqual(blocked, 5)
         self.assertEqual(store.balance(uid), 0.0)
 
     def test_credits_http_balance_and_ledger(self):
