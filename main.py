@@ -3133,14 +3133,7 @@ async def inspire_gallery():
 async def inspire_local():
     """灵感库「本地」标签：本机历史生成的所有图片 + 当时的提示词（读 history.json，最新优先）。
     image_items 自带宽高，无需探测；已被清理的文件自动过滤。"""
-    try:
-        if os.path.isfile(HISTORY_FILE):
-            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-                records = json.load(f)
-        else:
-            records = []
-    except Exception:
-        records = []
+    records = load_history_records()
     items = []
     seen = set()
     for rec in reversed(records if isinstance(records, list) else []):
@@ -5197,6 +5190,32 @@ def save_to_history(record):
         history.insert(0, record)
         with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
             json.dump(history[:5000], f, ensure_ascii=False, indent=4)
+
+
+_HISTORY_READ_CACHE: Dict[str, Any] = {"key": None, "data": None}
+
+
+def load_history_records():
+    """只读缓存：按路径+mtime+size 失效；外部改文件或 save/delete 写盘后立即重读。"""
+    try:
+        stat = os.stat(HISTORY_FILE)
+        key = (HISTORY_FILE, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        _HISTORY_READ_CACHE["key"] = None
+        _HISTORY_READ_CACHE["data"] = None
+        return []
+    if _HISTORY_READ_CACHE["key"] == key and _HISTORY_READ_CACHE["data"] is not None:
+        return list(_HISTORY_READ_CACHE["data"])
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    _HISTORY_READ_CACHE["key"] = key
+    _HISTORY_READ_CACHE["data"] = data
+    return list(data)
 
 def get_comfy_history(comfy_address, prompt_id):
     try:
@@ -27572,26 +27591,23 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
 
 @app.get("/api/history")
 async def get_history_api(type: str = None):
-    if os.path.exists(HISTORY_FILE):
-        try:
-            with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                if type:
-                    data = [item for item in data if item.get("type", "zimage") == type]
-                data = [item for item in data if item.get("images") and len(item["images"]) > 0]
+    try:
+        data = load_history_records()
+        if type:
+            data = [item for item in data if item.get("type", "zimage") == type]
+        data = [item for item in data if item.get("images") and len(item["images"]) > 0]
 
-                def sort_key(item):
-                    ts = item.get("timestamp", 0)
-                    if isinstance(ts, (int, float)):
-                        return float(ts)
-                    return 0
+        def sort_key(item):
+            ts = item.get("timestamp", 0)
+            if isinstance(ts, (int, float)):
+                return float(ts)
+            return 0
 
-                data.sort(key=sort_key, reverse=True)
-                return data
-        except Exception as e:
-            print(f"读取历史文件失败: {e}")
-            return []
-    return []
+        data.sort(key=sort_key, reverse=True)
+        return data
+    except Exception as e:
+        print(f"读取历史文件失败: {e}")
+        return []
 
 @app.get("/api/queue_status")
 async def get_queue_status(client_id: str):
