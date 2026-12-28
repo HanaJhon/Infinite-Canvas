@@ -3157,7 +3157,7 @@ async def inspire_gallery():
 async def inspire_local():
     """灵感库「本地」标签：本机历史生成的所有图片 + 当时的提示词（读 history.json，最新优先）。
     image_items 自带宽高，无需探测；已被清理的文件自动过滤。"""
-    records = load_history_records()
+    records = _load_history_records()
     items = []
     seen = set()
     for rec in reversed(records if isinstance(records, list) else []):
@@ -5219,8 +5219,8 @@ def save_to_history(record):
 _HISTORY_READ_CACHE: Dict[str, Any] = {"key": None, "data": None}
 
 
-def load_history_records():
-    """只读缓存：按路径+mtime+size 失效；外部改文件或 save/delete 写盘后立即重读。"""
+def _load_history_records():
+    """内部只读 helper：调用方不得原地修改返回的记录；按路径+mtime+size 失效。"""
     try:
         stat = os.stat(HISTORY_FILE)
         key = (HISTORY_FILE, stat.st_mtime_ns, stat.st_size)
@@ -27620,7 +27620,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
 @app.get("/api/history")
 async def get_history_api(type: str = None):
     try:
-        data = load_history_records()
+        data = _load_history_records()
         if type:
             data = [item for item in data if item.get("type", "zimage") == type]
         data = [item for item in data if item.get("images") and len(item["images"]) > 0]
