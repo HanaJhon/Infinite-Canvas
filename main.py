@@ -1187,10 +1187,21 @@ def volcengine_access_key_env():
 def volcengine_secret_key_env():
     return "VOLCENGINE_SECRET_ACCESS_KEY"
 
-def read_api_env_value(key: str) -> str:
-    key = str(key or "").strip()
-    if not key or not os.path.exists(API_ENV_FILE):
-        return ""
+_API_ENV_CACHE: Dict[str, Any] = {"key": None, "values": {}}
+
+
+def _load_api_env_values():
+    """解析 API/.env 为 dict；按 (path, mtime_ns, size) 失效，外部改文件仍立即生效。"""
+    try:
+        stat = os.stat(API_ENV_FILE)
+        key = (API_ENV_FILE, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        _API_ENV_CACHE["key"] = None
+        _API_ENV_CACHE["values"] = {}
+        return {}
+    if _API_ENV_CACHE["key"] == key:
+        return _API_ENV_CACHE["values"]
+    values = {}
     try:
         with open(API_ENV_FILE, "r", encoding="utf-8-sig") as f:
             for raw_line in f.read().splitlines():
@@ -1198,11 +1209,24 @@ def read_api_env_value(key: str) -> str:
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 env_key, value = line.split("=", 1)
-                if env_key.strip() == key:
-                    return value.strip().strip('"').strip("'")
+                env_key = env_key.strip()
+                # 原实现按顺序返回第一条匹配；dict 仅收第一条以保持同键多行语义
+                if env_key not in values:
+                    values[env_key] = value.strip().strip('"').strip("'")
     except Exception:
+        _API_ENV_CACHE["key"] = None
+        _API_ENV_CACHE["values"] = {}
+        return {}
+    _API_ENV_CACHE["key"] = key
+    _API_ENV_CACHE["values"] = values
+    return values
+
+
+def read_api_env_value(key: str) -> str:
+    key = str(key or "").strip()
+    if not key:
         return ""
-    return ""
+    return _load_api_env_values().get(key, "")
 
 def provider_env_key_value(provider_id: str) -> str:
     provider_id = str(provider_id or "").strip().lower()
@@ -3133,14 +3157,7 @@ async def inspire_gallery():
 async def inspire_local():
     """灵感库「本地」标签：本机历史生成的所有图片 + 当时的提示词（读 history.json，最新优先）。
     image_items 自带宽高，无需探测；已被清理的文件自动过滤。"""
-    try:
-        if os.path.isfile(HISTORY_FILE):
-            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-                records = json.load(f)
-        else:
-            records = []
-    except Exception:
-        records = []
+    records = _load_history_records()
     items = []
     seen = set()
     for rec in reversed(records if isinstance(records, list) else []):
@@ -5198,6 +5215,36 @@ def save_to_history(record):
         with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
             json.dump(history[:5000], f, ensure_ascii=False, indent=4)
 
+
+_HISTORY_READ_CACHE: Dict[str, Any] = {"key": None, "data": None}
+
+
+def _load_history_records():
+    """内部只读 helper：调用方不得原地修改返回的记录；按路径+mtime+size 失效。"""
+    try:
+        stat = os.stat(HISTORY_FILE)
+        key = (HISTORY_FILE, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        _HISTORY_READ_CACHE["key"] = None
+        _HISTORY_READ_CACHE["data"] = None
+        return []
+    if _HISTORY_READ_CACHE["key"] == key and _HISTORY_READ_CACHE["data"] is not None:
+        return list(_HISTORY_READ_CACHE["data"])
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        _HISTORY_READ_CACHE["key"] = None
+        _HISTORY_READ_CACHE["data"] = None
+        return []
+    if not isinstance(data, list):
+        _HISTORY_READ_CACHE["key"] = None
+        _HISTORY_READ_CACHE["data"] = None
+        return []
+    _HISTORY_READ_CACHE["key"] = key
+    _HISTORY_READ_CACHE["data"] = data
+    return list(data)
+
 def get_comfy_history(comfy_address, prompt_id):
     try:
         with urllib.request.urlopen(f"http://{comfy_address}/history/{prompt_id}") as response:
@@ -5384,25 +5431,28 @@ def cleanup_expired_project_trash():
 def list_deleted_projects():
     cleanup_expired_project_trash()
     projects = load_projects()
-    out = []
-    for p in projects:
-        if not p.get("deleted_at"):
+    deleted_projects = [p for p in projects if p.get("deleted_at")]
+    if not deleted_projects:
+        return []
+    counts = {}
+    with CANVAS_LOCK:
+        entries = os.listdir(CANVAS_DIR)
+    for filename in entries:
+        if not filename.endswith(".json"):
             continue
+        try:
+            with open(os.path.join(CANVAS_DIR, filename), 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except Exception:
+            continue
+        if not data.get("deleted_at"):
+            continue
+        pid = str(data.get("project") or "")
+        counts[pid] = counts.get(pid, 0) + 1
+    out = []
+    for p in deleted_projects:
         rec = project_record(p)
-        # 统计该项目在回收站中的画布数量
-        n = 0
-        with CANVAS_LOCK:
-            for filename in os.listdir(CANVAS_DIR):
-                if not filename.endswith(".json"):
-                    continue
-                try:
-                    with open(os.path.join(CANVAS_DIR, filename), 'r', encoding='utf-8') as f:
-                        data = json.load(f)
-                except Exception:
-                    continue
-                if str(data.get("project") or "") == str(p.get("id")) and data.get("deleted_at"):
-                    n += 1
-        rec["canvas_count"] = n
+        rec["canvas_count"] = counts.get(str(p.get("id")), 0)
         out.append(rec)
     out.sort(key=lambda x: x.get("deleted_at", 0), reverse=True)
     return out
@@ -5490,16 +5540,31 @@ def cleanup_expired_canvas_trash():
                 continue
 
 def iter_canvas_records(include_deleted=False):
-    cleanup_expired_canvas_trash()
+    cutoff = now_ms() - CANVAS_TRASH_RETENTION_MS
     records = []
-    for filename in os.listdir(CANVAS_DIR):
+    with CANVAS_LOCK:
+        entries = os.listdir(CANVAS_DIR)
+    for filename in entries:
         if not filename.endswith(".json"):
             continue
+        path = os.path.join(CANVAS_DIR, filename)
         try:
-            with open(os.path.join(CANVAS_DIR, filename), 'r', encoding='utf-8') as f:
+            with open(path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
         except Exception:
             continue
+        deleted_at = None
+        try:
+            deleted_at = int(data.get("deleted_at") or 0)
+        except Exception:
+            pass
+        if deleted_at and deleted_at < cutoff:
+            try:
+                with CANVAS_LOCK:
+                    os.remove(path)
+                continue
+            except Exception:
+                pass
         is_deleted = bool(data.get("deleted_at"))
         if include_deleted != is_deleted:
             continue
@@ -27554,26 +27619,23 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
 
 @app.get("/api/history")
 async def get_history_api(type: str = None):
-    if os.path.exists(HISTORY_FILE):
-        try:
-            with open(HISTORY_FILE, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-                if type:
-                    data = [item for item in data if item.get("type", "zimage") == type]
-                data = [item for item in data if item.get("images") and len(item["images"]) > 0]
+    try:
+        data = _load_history_records()
+        if type:
+            data = [item for item in data if item.get("type", "zimage") == type]
+        data = [item for item in data if item.get("images") and len(item["images"]) > 0]
 
-                def sort_key(item):
-                    ts = item.get("timestamp", 0)
-                    if isinstance(ts, (int, float)):
-                        return float(ts)
-                    return 0
+        def sort_key(item):
+            ts = item.get("timestamp", 0)
+            if isinstance(ts, (int, float)):
+                return float(ts)
+            return 0
 
-                data.sort(key=sort_key, reverse=True)
-                return data
-        except Exception as e:
-            print(f"读取历史文件失败: {e}")
-            return []
-    return []
+        data.sort(key=sort_key, reverse=True)
+        return data
+    except Exception as e:
+        print(f"读取历史文件失败: {e}")
+        return []
 
 @app.get("/api/queue_status")
 async def get_queue_status(client_id: str):
