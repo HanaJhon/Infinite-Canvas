@@ -560,15 +560,18 @@ class CreditsStore:
         amount = _round(est.get("credits"))
         if amount <= 0:
             return {"charged": False, "credits": 0, "reason": "zero"}
-        balance = self.balance(uid)
-        if balance < amount:
-            if settings.get("enforce_balance", True):
-                return {"charged": False, "blocked": True, "credits": amount,
-                        "balance": balance, "reason": "insufficient"}
-            return {"charged": False, "credits": amount, "balance": balance, "reason": "insufficient"}
-        result = self.adjust(uid, -amount, reason=str(payload.get("reason") or "模型调用"),
-                             actor=uid, kind="spend")
-        return {"charged": True, "credits": amount, "balance": result["balance"], "reason": "ok"}
+        # 查余额 -> 扣款 -> 落账必须在同一把锁内完成，否则并发 spend() 会读到相同余额造成超扣。
+        # self._lock 是 RLock，adjust() 内部会再次进入同一把锁。
+        with self._lock:
+            balance = self.balance(uid)
+            if balance < amount:
+                if settings.get("enforce_balance", True):
+                    return {"charged": False, "blocked": True, "credits": amount,
+                            "balance": balance, "reason": "insufficient"}
+                return {"charged": False, "credits": amount, "balance": balance, "reason": "insufficient"}
+            result = self.adjust(uid, -amount, reason=str(payload.get("reason") or "模型调用"),
+                                 actor=uid, kind="spend")
+            return {"charged": True, "credits": amount, "balance": result["balance"], "reason": "ok"}
 
     def refund(self, uid: str, credits: float, reason: str = "任务失败退款") -> Dict[str, Any]:
         """把预扣的积分退回去（任务失败时用）。"""
@@ -711,4 +714,3 @@ class CreditsStore:
                 self.auth.update_user(user.get("id", ""), patch)
                 changed.append({"id": user.get("id"), **patch})
         return {"changed": changed, "count": len(changed)}
-

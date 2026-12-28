@@ -30,7 +30,7 @@ import functools
 import html
 import xml.etree.ElementTree as ET
 from typing import List, Dict, Any, Optional, Tuple
-from threading import Lock, Thread
+from threading import Lock, Thread, get_ident
 from concurrent.futures import ThreadPoolExecutor
 import httpx
 from PIL import Image, ImageOps, ImageFilter, ImageDraw, ImageChops
@@ -263,6 +263,8 @@ _TASK_CHARGE_PATHS = (
     "/api/hy3d-tasks",
 )
 _TASK_CHARGES: Dict[str, Dict[str, Any]] = {}
+_TASK_CHARGES_LOCK = Lock()
+_TASK_CHARGES_MAX = 1000
 
 
 def _refund_usage(uid: str, credits: float, why: str) -> None:
@@ -279,12 +281,20 @@ def _refund_usage(uid: str, credits: float, why: str) -> None:
 
 def _remember_task_charge(task_id: str, uid: str, credits: float, path: str) -> None:
     if task_id and uid and credits and credits > 0:
-        _TASK_CHARGES[task_id] = {"uid": uid, "credits": credits, "path": path}
+        with _TASK_CHARGES_LOCK:
+            # 成功任务不会走 _refund_task_charge()；给内存表设上限并按插入顺序淘汰最旧条目，
+            # 避免长跑进程里 _TASK_CHARGES 无限增长。超限后被淘汰的只是“失败退款”兜底记录，
+            # 不影响任务本身的结果与积分已扣状态。
+            if task_id not in _TASK_CHARGES:
+                while len(_TASK_CHARGES) >= _TASK_CHARGES_MAX:
+                    _TASK_CHARGES.pop(next(iter(_TASK_CHARGES)), None)
+            _TASK_CHARGES[task_id] = {"uid": uid, "credits": credits, "path": path}
 
 
 def _refund_task_charge(task_id: str) -> None:
     """任务失败：把该任务预扣的积分退回去（幂等，退过就从表里删掉）。"""
-    info = _TASK_CHARGES.pop(str(task_id or ""), None)
+    with _TASK_CHARGES_LOCK:
+        info = _TASK_CHARGES.pop(str(task_id or ""), None)
     if not info:
         return
     _refund_usage(info.get("uid", ""), float(info.get("credits") or 0),
@@ -5201,6 +5211,31 @@ def comfy_class_is_debug_text(class_type):
     ct = str(class_type or "").lower()
     return bool(ct) and any(h in ct for h in COMFY_DEBUG_TEXT_CLASS_HINTS)
 
+def _atomic_write_json(path, payload, indent=2):
+    """同目录临时文件 + os.replace 原子写；参考 auth.py 对 Windows 瞬时占用做短重试。"""
+    # 每线程唯一临时名：多作者并发时不互相覆盖/抢同一个 .tmp（Windows 上会 WinError 5）
+    tmp = f"{path}.{os.getpid()}.{get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=indent)
+        last = None
+        for attempt in range(10):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as exc:
+                last = exc
+                time.sleep(0.05 * (attempt + 1))
+        raise last
+    except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+        raise
+
+
 def save_to_history(record):
     with HISTORY_LOCK:
         history = []
@@ -5212,8 +5247,7 @@ def save_to_history(record):
         if "timestamp" not in record:
             record["timestamp"] = time.time()
         history.insert(0, record)
-        with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
-            json.dump(history[:5000], f, ensure_ascii=False, indent=4)
+        _atomic_write_json(HISTORY_FILE, history[:5000], indent=4)
 
 
 _HISTORY_READ_CACHE: Dict[str, Any] = {"key": None, "data": None}
@@ -5231,8 +5265,9 @@ def _load_history_records():
     if _HISTORY_READ_CACHE["key"] == key and _HISTORY_READ_CACHE["data"] is not None:
         return list(_HISTORY_READ_CACHE["data"])
     try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        with HISTORY_LOCK:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
     except Exception:
         _HISTORY_READ_CACHE["key"] = None
         _HISTORY_READ_CACHE["data"] = None
@@ -5331,8 +5366,7 @@ def canvas_path(canvas_id):
 def save_canvas(canvas):
     canvas["updated_at"] = now_ms()
     with CANVAS_LOCK:
-        with open(canvas_path(canvas["id"]), 'w', encoding='utf-8') as f:
-            json.dump(canvas, f, ensure_ascii=False, indent=2)
+        _atomic_write_json(canvas_path(canvas["id"]), canvas, indent=2)
 
 def normalize_canvas_kind(kind="classic"):
     return "smart" if str(kind or "").strip().lower() == "smart" else "classic"
@@ -5486,8 +5520,9 @@ def load_canvas(canvas_id):
     path = canvas_path(canvas_id)
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="画布不存在")
-    with open(path, 'r', encoding='utf-8') as f:
-        canvas = json.load(f)
+    with CANVAS_LOCK:
+        with open(path, 'r', encoding='utf-8') as f:
+            canvas = json.load(f)
     if canvas.get("deleted_at"):
         raise HTTPException(status_code=404, detail="画布已在回收站")
     return canvas
@@ -5496,8 +5531,9 @@ def load_canvas_any(canvas_id):
     path = canvas_path(canvas_id)
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="画布不存在")
-    with open(path, 'r', encoding='utf-8') as f:
-        return json.load(f)
+    with CANVAS_LOCK:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
 
 CANVAS_COLORS = {"", "red", "orange", "amber", "green", "teal", "blue", "violet", "pink", "slate"}
 
@@ -27668,8 +27704,7 @@ async def delete_history(req: DeleteHistoryRequest):
                 else:
                     new_history.append(item)
             if target_record:
-                with open(HISTORY_FILE, 'w', encoding='utf-8') as f:
-                    json.dump(new_history, f, ensure_ascii=False, indent=4)
+                _atomic_write_json(HISTORY_FILE, new_history, indent=4)
 
         if target_record:
             for img_url in target_record.get("images", []):
