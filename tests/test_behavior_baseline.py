@@ -755,6 +755,36 @@ class IsolatedMain(unittest.TestCase):
         out3 = self.get_json("/api/history")
         self.assertEqual([x["prompt"] for x in out3], ["p3", "p1"])
 
+        # 非法 JSON: 两个接口都返回空（缓存不得把一次坏文件永久缓存住）
+        Path(history_path).write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.get_json("/api/history"), [])
+        self.assertEqual(self.get_json("/api/inspire-local"), {"items": [], "total": 0})
+        # 文件被修好后下一次请求立即可见（mtime/size 变化失效）
+        Path(history_path).write_text(
+            json.dumps([{"type": "zimage", "prompt": "fixed", "images": ["/output/f.png"], "timestamp": 1}]),
+            encoding="utf-8",
+        )
+        out4 = self.get_json("/api/history")
+        self.assertEqual([x["prompt"] for x in out4], ["fixed"])
+        # 文件被删除 -> 返回空；缓存不得返回旧内容
+        os.remove(history_path)
+        self.assertEqual(self.get_json("/api/history"), [])
+        self.assertEqual(self.get_json("/api/inspire-local"), {"items": [], "total": 0})
+        # 调用方不得污染缓存：返回的列表是浅拷贝，排序/过滤不影响下一次读取
+        Path(history_path).write_text(
+            json.dumps(
+                [
+                    {"type": "zimage", "prompt": "a", "images": ["/output/a.png"], "timestamp": 1},
+                    {"type": "zimage", "prompt": "b", "images": ["/output/b.png"], "timestamp": 2},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        first = self.get_json("/api/history")
+        first.clear()
+        again = self.get_json("/api/history")
+        self.assertEqual([x["prompt"] for x in again], ["b", "a"])
+
     def test_inspire_local_filters_missing_files(self):
         # 真实存在文件应出现；不存在的被过滤；重复 url 去重
         output_dir = os.path.join(self.td, "assets", "output")
