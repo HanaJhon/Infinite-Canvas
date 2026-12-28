@@ -5384,25 +5384,28 @@ def cleanup_expired_project_trash():
 def list_deleted_projects():
     cleanup_expired_project_trash()
     projects = load_projects()
-    out = []
-    for p in projects:
-        if not p.get("deleted_at"):
+    deleted_projects = [p for p in projects if p.get("deleted_at")]
+    if not deleted_projects:
+        return []
+    counts = {}
+    with CANVAS_LOCK:
+        entries = os.listdir(CANVAS_DIR)
+    for filename in entries:
+        if not filename.endswith(".json"):
             continue
+        try:
+            with open(os.path.join(CANVAS_DIR, filename), 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except Exception:
+            continue
+        if not data.get("deleted_at"):
+            continue
+        pid = str(data.get("project") or "")
+        counts[pid] = counts.get(pid, 0) + 1
+    out = []
+    for p in deleted_projects:
         rec = project_record(p)
-        # 统计该项目在回收站中的画布数量
-        n = 0
-        with CANVAS_LOCK:
-            for filename in os.listdir(CANVAS_DIR):
-                if not filename.endswith(".json"):
-                    continue
-                try:
-                    with open(os.path.join(CANVAS_DIR, filename), 'r', encoding='utf-8') as f:
-                        data = json.load(f)
-                except Exception:
-                    continue
-                if str(data.get("project") or "") == str(p.get("id")) and data.get("deleted_at"):
-                    n += 1
-        rec["canvas_count"] = n
+        rec["canvas_count"] = counts.get(str(p.get("id")), 0)
         out.append(rec)
     out.sort(key=lambda x: x.get("deleted_at", 0), reverse=True)
     return out
