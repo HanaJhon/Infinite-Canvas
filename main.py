@@ -6644,6 +6644,18 @@ def resolve_provider_model(provider, model):
         return mapping[raw]
     return model if model is not None else ""
 
+def resolve_provider_model_any(provider, *candidates):
+    """依次用逻辑名/派生名查 model_map；都未命中时返回最后一个（原请求实际发送的名字）。"""
+    last = ""
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        last = candidate
+        mapped = resolve_provider_model(provider, candidate)
+        if mapped != candidate:
+            return mapped
+    return last
+
 def _modelscope_provider_for_mapping():
     try:
         return get_api_provider_exact("modelscope")
@@ -6764,7 +6776,7 @@ async def generate_tudou_async_image(prompt, size, quality, model, reference_ima
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider.get('id') or '土豆'} 未配置 Base URL")
     body = {
-        "model": resolve_provider_model(provider, "gpt-image-2-all"),
+        "model": resolve_provider_model_any(provider, model, "gpt-image-2-all"),
         "prompt": str(prompt or "").strip(),
         "size": tudou_async_size(size, aspect_ratio),
         "resolution": tudou_async_resolution(model, resolution, size),
@@ -15903,7 +15915,7 @@ def gemini_reference_part(ref, max_size=1536):
 
 async def generate_gemini_provider_image(prompt, size, model, reference_images=None, provider=None):
     model_name = gemini_model_name(model)
-    endpoint = gemini_endpoint_url(provider, resolve_provider_model(provider, model_name))
+    endpoint = gemini_endpoint_url(provider, resolve_provider_model_any(provider, model, model_name))
     parts = [{"text": prompt.strip()}]
     _refs = (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]
     _max_sz = ref_image_max_size(len(_refs))
@@ -23926,8 +23938,9 @@ async def yuli_fetch_reference_bytes(client, ref_url):
 async def generate_lingjing_openai_video(client, payload, provider, base_url, requested_model):
     """灵境 API OpenAI 视频格式：POST /v1/videos，参考图走 multipart input_reference。"""
     submit_url = f"{base_url}/v1/videos"
+    logical_model = selected_model(requested_model, "veo_3_1-fast")
     data = {
-        "model": resolve_provider_model(provider, lingjing_openai_video_model(selected_model(requested_model, "veo_3_1-fast"))),
+        "model": resolve_provider_model_any(provider, logical_model, lingjing_openai_video_model(logical_model)),
         "prompt": str(payload.prompt or ""),
         "seconds": yuli_video_seconds(payload.duration),
         "size": yuli_openai_size(payload.aspect_ratio or payload.size),
@@ -23964,7 +23977,7 @@ async def generate_yuli_openai_video(client, payload, provider, base_url, reques
     """玉玉API veo3.1 走 OpenAI multipart 格式 /v1/videos，支持 seconds 时长控制。"""
     submit_url = f"{base_url}/v1/videos"
     data = {
-        "model": resolve_provider_model(provider, yuli_openai_model_name(requested_model)),
+        "model": resolve_provider_model_any(provider, requested_model, yuli_openai_model_name(requested_model)),
         "prompt": str(payload.prompt or ""),
         "seconds": yuli_video_seconds(payload.duration),
         "size": yuli_openai_size(payload.aspect_ratio),
@@ -24046,7 +24059,7 @@ async def generate_tudou_grok_image(prompt, size, model, reference_images, provi
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         if is_edit:
             edit_model = model if "edit" in model.lower() else "grok-imagine-image-edit"
-            upstream_edit_model = resolve_provider_model(provider, edit_model)
+            upstream_edit_model = resolve_provider_model_any(provider, model, edit_model)
             parts = [(key, (None, str(value))) for key, value in {
                 "model": upstream_edit_model,
                 "prompt": str(prompt or ""),
@@ -24214,7 +24227,7 @@ async def generate_tudou_video(client, payload, provider, base_url, requested_mo
             if images: body["img_references"] = images
             body["duration"] = max(1, min(15, tudou_snap_choice(payload.duration, tuple(range(1, 16)), 5)))
     elif family == "seedance":
-        body.update(model="seedance-2.0-fast" if "fast" in model.lower() else "seedance-2.0", duration=tudou_snap_choice(payload.duration, tuple(range(4, 16)), 4), aspect_ratio=aspect, resolution="1080p" if str(payload.resolution or "").lower().startswith("1080") else "720p", generate_audio=bool(payload.generate_audio))
+        body.update(model=resolve_provider_model_any(provider, model, "seedance-2.0-fast" if "fast" in model.lower() else "seedance-2.0"), duration=tudou_snap_choice(payload.duration, tuple(range(4, 16)), 4), aspect_ratio=aspect, resolution="1080p" if str(payload.resolution or "").lower().startswith("1080") else "720p", generate_audio=bool(payload.generate_audio))
         images, videos = await tudou_public_image_urls(payload.images, 9), await tudou_public_media_urls(payload.videos, 3)
         if images: body["images"] = images
         if videos: body["videos"] = videos
@@ -24483,7 +24496,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                     model = apimart_model
                     body = {
                         "prompt": payload.prompt,
-                        "model": resolve_provider_model(provider, model),
+                        "model": resolve_provider_model_any(provider, requested_model, model),
                         "duration": apimart_veo31_duration(payload.duration),
                         "aspect_ratio": apimart_veo31_aspect(payload.aspect_ratio),
                         "resolution": apimart_veo31_resolution(payload.resolution),

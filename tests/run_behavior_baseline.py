@@ -55,10 +55,11 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     behavior_file = ROOT / "tests" / "test_behavior_baseline.py"
     safety_files = sorted((ROOT / "tests").glob("test_safety_*.py"))
+    mapping_files = sorted((ROOT / "tests").glob("test_model_mapping*.py"))
     original_results = []
     tests = sorted(
         p for p in (ROOT / "tests").glob("test_*.py")
-        if p != behavior_file and p not in safety_files
+        if p != behavior_file and p not in safety_files and p not in mapping_files
     )
     for path in tests:
         r = run_one(path)
@@ -100,6 +101,25 @@ def main():
             "file": safety_file.name,
         })
 
+    mapping = []
+    for mapping_file in mapping_files:
+        mapping_run = run_one(mapping_file)
+        (out_dir / f"run_{mapping_file.name}.log").write_text(
+            mapping_run["stdout"] + "\n--- STDERR ---\n" + mapping_run["stderr"],
+            encoding="utf-8",
+        )
+        mm = re.search(r"Ran (\d+) tests?", mapping_run["stderr"])
+        mapping_total = int(mm.group(1)) if mm else 0
+        mapping_passed = mapping_total if mapping_run["exit"] == 0 else 0
+        mapping.append({
+            "total": mapping_total,
+            "passed": mapping_passed,
+            "failed": mapping_total - mapping_passed,
+            "exit": mapping_run["exit"],
+            "seconds": mapping_run["seconds"],
+            "file": mapping_file.name,
+        })
+
     original_passed = sum(1 for r in original_results if r["exit"] == 0)
     original_failed = len(original_results) - original_passed
     behavior = {
@@ -118,6 +138,7 @@ def main():
         },
         "behavior": behavior,
         "safety": safety,
+        "mapping": mapping,
         "results": [
             {k: v for k, v in r.items() if k not in ("stdout", "stderr")}
             for r in original_results
@@ -134,11 +155,16 @@ def main():
                     k: summary["behavior"][k]
                     for k in ("total", "passed", "failed", "exit")
                 },
+                "mapping": [
+                    {k: m[k] for k in ("total", "passed", "failed", "exit", "file")}
+                    for m in mapping
+                ],
             }
         )
     )
     safety_failed = sum(s["failed"] for s in safety)
-    return 0 if original_failed == 0 and behavior_failed == 0 and safety_failed == 0 else 1
+    mapping_failed = sum(m["failed"] for m in mapping)
+    return 0 if original_failed == 0 and behavior_failed == 0 and safety_failed == 0 and mapping_failed == 0 else 1
 
 
 if __name__ == "__main__":
