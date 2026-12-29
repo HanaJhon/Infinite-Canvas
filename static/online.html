@@ -19,10 +19,11 @@
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=1.5.4.1767196800"></script>
     <script src="/static/vendor/js/lucide.js?v=1.5.4.1767196800"></script>
     <script src="/static/js/theme.js?v=1.5.4.1794556649"></script>
-    <script src="/static/js/i18n.js?v=1.5.4.1797385258"></script>
+    <script src="/static/js/i18n.js?v=1.5.4.1798537437"></script>
     <script src="/static/js/image-preview.js?v=1.5.4.1767196800"></script>
     <script src="/static/js/history-bulk-manager.js?v=1.5.4.1767196800"></script>
-    <script src="/static/js/credits-badge.js?v=1.5.4.1794031306"></script>
+<script src="/static/js/credits-badge.js?v=1.5.4.1794031306"></script>
+<script src="/static/js/model-rule-map.js?v=1.5.4.1798537263"></script>
     <style>
         @import url('/static/vendor/css/fonts.css?v=1.5.4.1767196800');
         :root { --accent:#111827; --bg:#f9fafb; --card:#fff; --easing:cubic-bezier(0.4,0,0.2,1); }
@@ -869,6 +870,13 @@
         function onlineModelName(model){
             return String(model || selectedModel || '').trim();
         }
+        function onlineRuleModel(model, providerId){
+            const raw = onlineModelName(model);
+            try {
+                if(typeof resolveModelRuleId === 'function') return resolveModelRuleId(providerId || provider, raw) || raw;
+            } catch(e) {}
+            return raw;
+        }
         function onlineIsGptImageModel(model){
             return /^gpt-image-2/i.test(onlineModelName(model));
         }
@@ -898,24 +906,28 @@
             const hay = `${p.name || ''} ${p.base_url || ''} ${p.id || ''}`.toLowerCase();
             return /grsai/.test(hay);
         }
-        function onlineNano3Has8k(model){ return onlineIsNano3Model(model) && !onlineProviderIsGrsai(); }
+        function onlineNano3Has8k(model, providerId){
+            return onlineIsNano3Model(onlineRuleModel(model, providerId)) && !onlineProviderIsGrsai(providerId);
+        }
         function onlineResKeys(model){
-            if(onlineIsGptBaseModel(model)) return ['1k'];
-            return onlineNano3Has8k(model) ? ['1k', '2k', '4k', '8k'] : ['1k', '2k', '4k'];
+            const rule = onlineRuleModel(model);
+            if(onlineIsGptBaseModel(rule)) return ['1k'];
+            return (onlineIsNano3Model(rule) && !onlineProviderIsGrsai()) ? ['1k', '2k', '4k', '8k'] : ['1k', '2k', '4k'];
         }
         function onlineOfficialSize(ratioKey, res, model){
+            const rule = onlineRuleModel(model);
             const ratioValue = ONLINE_RATIO_VALUES[ratioKey]
                 || (/^\d+:\d+$/.test(String(ratioKey)) ? String(ratioKey) : '');
             const idx = ONLINE_RES_INDEX[res];
             if(!ratioValue || idx === undefined) return '';
-            if(onlineIsGptBaseModel(model)) return ONLINE_GPT_BASE_SIZES[ratioValue] || '';
-            if(onlineIsGptImageModel(model)){
+            if(onlineIsGptBaseModel(rule)) return ONLINE_GPT_BASE_SIZES[ratioValue] || '';
+            if(onlineIsGptImageModel(rule)){
                 const row = ONLINE_GPT_FAMILY_SIZES[ratioValue];
                 return row ? (row[idx] || '') : '';
             }
-            if(onlineIsNanoModel(model)){
-                const row = (onlineIsNano3Model(model) && ONLINE_NANO3_SIZES[ratioValue])
-                    || (onlineIsNano2Series(model) && ONLINE_NANO_EXTREME_SIZES[ratioValue])
+            if(onlineIsNanoModel(rule)){
+                const row = (onlineIsNano3Model(rule) && ONLINE_NANO3_SIZES[ratioValue])
+                    || (onlineIsNano2Series(rule) && ONLINE_NANO_EXTREME_SIZES[ratioValue])
                     || ONLINE_NANO_SIZES[ratioValue] || ONLINE_GPT_FAMILY_SIZES[ratioValue];
                 return row ? (row[idx] || '') : '';
             }
@@ -923,8 +935,9 @@
         }
         /* 比例吸附：2% 内直接落到官方比例，否则约分（上游只认白名单比例） */
         function onlineSnapAspect(width, height, model){
+            const rule = onlineRuleModel(model);
             const list = ['1:1','2:3','3:2','3:4','4:3','5:4','4:5','9:16','16:9','21:9','9:21'];
-            if(onlineIsNano2Series(model) || onlineIsNano3Model(model)) list.push('1:4','4:1','1:8','8:1');
+            if(onlineIsNano2Series(rule) || onlineIsNano3Model(rule)) list.push('1:4','4:1','1:8','8:1');
             const target = width / Math.max(1, height);
             let best = '', diff = Infinity;
             for(const item of list){
@@ -988,7 +1001,7 @@
         }
         function isRunningHubProvider(id){ return providerProtocol(id) === 'runninghub'; }
         function isGrsaiNanoModel(model = selectedModel){
-            return String(model || '').trim().toLowerCase() === 'nano-banana-pro';
+            return onlineRuleModel(model).toLowerCase() === 'nano-banana-pro';
         }
         /* 输出格式：GPT Image 专属参数。nano-banana / Gemini / 本地工作流一律不传，
          * 免得把不认识的字段塞给上游。GIF 只有 2.6 系、SVG 只有 gpt-image-2.6（与后端
@@ -998,7 +1011,7 @@
             return GPT_IMAGE_NAME.test(String(name || "").trim());
         }
         function outputFormatOptions(model){
-            const name = String(model || "").trim().toLowerCase();
+            const name = onlineRuleModel(model).toLowerCase();
             if(!isGptImageModel(name)) return [];
             const list = ['auto', 'png', 'jpeg', 'webp'];
             // gif / svg 都只给 2.6 系（2.5 系上游不认，口径同 gpt-image-playground 的模型能力表）
@@ -1084,7 +1097,7 @@
         };
         // GPT Image 系质量档位，与画布 GPT_IMAGE_QUALITY_OPTIONS 同一套规则（对齐 gpt-image-playground）。
         function onlineQualityOptions(model){
-            const name = String(model || '').trim().toLowerCase();
+            const name = onlineRuleModel(model).toLowerCase();
             // 只有 2.5 / 2.6 系多出 xhigh、max；基础款保持原来的四档（官方 OpenAI 也认 low/medium/high）
             if(/^gpt-image-2\.[56]/.test(name)) return ['auto','low','medium','high','xhigh','max'];
             return ['auto','low','medium','high'];
@@ -1152,11 +1165,12 @@
         }
         function onlineIs26(name){ return /^gpt-image-2\.6/.test(String(name || '').trim().toLowerCase()); }
         function syncAdvancedFields(){
-            const isGpt = onlineIsGptImageModel(selectedModel);
+            const ruleModel = onlineRuleModel(selectedModel);
+            const isGpt = onlineIsGptImageModel(ruleModel);
             // transparent 只能配 png/webp；压缩只对 jpeg/webp 有意义；complexity 只有 2.6 系认
             const fmt = outputFormat;
             const compOn = isGpt && (fmt === 'jpeg' || fmt === 'webp' || fmt === 'auto');
-            const cxOn = isGpt && onlineIs26(selectedModel);
+            const cxOn = isGpt && onlineIs26(ruleModel);
             // 压缩质量：不适用时保留入口但置灰，用户才知道有这个参数（否则以为缺功能）
             const show = { bgField: isGpt, moderationField: isGpt, complexityField: cxOn, compressionField: isGpt };
             Object.keys(show).forEach(id => {
@@ -1288,7 +1302,7 @@
         function syncCustomSizeHint(){
             const hint = document.getElementById('customSizeHint');
             if(!hint) return '';
-            const applicable = isGptImageModel(selectedModel) && resolution === 'custom';
+            const applicable = isGptImageModel(onlineRuleModel(selectedModel)) && resolution === 'custom';
             const w = Number(customWidth), h = Number(customHeight);
             if(!applicable || !w || !h){ hint.textContent = ''; hint.className = 'size-hint'; return ''; }
             const issue = onlineCustomSizeIssue(w, h);
@@ -1388,7 +1402,8 @@
         function onlineRatioSupported(ratioKey){
             if(ratioKey === 'custom') return true;   // 「原图」一直在，没有参考图时置灰
             if(!ONLINE_RATIO_VALUES[ratioKey]) return false;
-            if(onlineIsGptImageModel(selectedModel) || onlineIsNanoModel(selectedModel)){
+            const ruleModel = onlineRuleModel(selectedModel);
+            if(onlineIsGptImageModel(ruleModel) || onlineIsNanoModel(ruleModel)){
                 return !!onlineOfficialSize(ratioKey, '1k', selectedModel);
             }
             return ONLINE_GENERIC_RATIO_KEYS.includes(ratioKey);
@@ -2913,13 +2928,13 @@
         function syncOnlineSplitBtn(){
             const btn = document.getElementById('splitSubjectBtn');
             if(!btn) return;
-            const on = onlineIsNano3Model(selectedModel) && !!onlineFirstRefImage();
+            const on = onlineIsNano3Model(onlineRuleModel(selectedModel)) && !!onlineFirstRefImage();
             btn.hidden = !on;
             btn.classList.toggle('hidden', !on);
         }
         async function splitSubjectOnline(){
             const ref = onlineFirstRefImage();
-            if(!onlineIsNano3Model(selectedModel)) return;
+            if(!onlineIsNano3Model(onlineRuleModel(selectedModel))) return;
             if(!ref){ alert(tr('online.splitNeedsRef')); return; }
             const btn = document.getElementById('splitSubjectBtn');
             const label = btn ? btn.textContent : '';
@@ -2951,7 +2966,7 @@
         async function submitImage(){
             const basePrompt = document.getElementById('promptInput').value.trim();
             if(!basePrompt){ alert(tr('online.promptRequired')); return; }
-            if(isGptImageModel(selectedModel) && resolution === 'custom'){
+            if(isGptImageModel(onlineRuleModel(selectedModel)) && resolution === 'custom'){
                 const issue = onlineCustomSizeIssue(customWidth, customHeight);
                 if(issue){ syncCustomSizeHint(); alert(issue); return; }
             }
@@ -3020,11 +3035,12 @@
                 if(gifDelayMs) reqBody.gif_delay_ms = gifDelayMs;
             }
             // 高级参数同样只给 gpt-image 系；transparent 只有 png/webp 合法、压缩只对 jpeg/webp 有意义
-            if(onlineIsGptImageModel(selectedModel)){
+            const ruleModel = onlineRuleModel(selectedModel);
+            if(onlineIsGptImageModel(ruleModel)){
                 const fmt = outputFormat === 'auto' ? 'png' : outputFormat;
                 if(background !== 'auto' && (background !== 'transparent' || fmt === 'png' || fmt === 'webp')) reqBody.background = background;
                 if(moderation !== 'auto') reqBody.moderation = moderation;
-                if(complexity !== 'auto' && onlineIs26(selectedModel)) reqBody.complexity = complexity;
+                if(complexity !== 'auto' && onlineIs26(ruleModel)) reqBody.complexity = complexity;
                 if(outputCompression !== 'auto' && (fmt === 'jpeg' || fmt === 'webp')) reqBody.output_compression = Number(outputCompression);
             }
                 const result = await fetch('/api/online-image', {

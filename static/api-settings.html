@@ -19,9 +19,9 @@
     <script src="/static/vendor/js/tailwindcss-cdn.js?v=1.5.4.1767196800"></script>
     <script src="/static/vendor/js/lucide.js?v=1.5.4.1767196800"></script>
     <script src="/static/js/theme.js?v=1.5.4.1794556649"></script>
-    <script src="/static/js/i18n.js?v=1.5.4.1797385258"></script>
+    <script src="/static/js/i18n.js?v=1.5.4.1798537437"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=1.5.4.1767196800">
-    <link rel="stylesheet" href="/static/css/api-settings.css?v=1.5.4.1796715999">
+    <link rel="stylesheet" href="/static/css/api-settings.css?v=1.5.4.1798524384">
     <link rel="stylesheet" href="/static/css/liquid-glass.css?v=1.5.4.1793776698">
 </head>
 <body>
@@ -393,11 +393,11 @@
                             <div id="msLoraList" class="lora-list"></div>
                         </section>
 
-                        <section id="modelMapBlock" class="block">
+                        <section id="modelMapBlock" class="block" hidden>
                             <div class="block-head">
                                 <div>
-                                    <div class="block-title" data-i18n="api.modelMapTitle">模型映射</div>
-                                    <div class="block-desc" data-i18n="api.modelMapDesc">仅发往上游时替换模型名；页面展示、历史记录与积分计费仍按原模型名。</div>
+                                    <div class="block-title" data-i18n="api.modelMapTitle">模型规则映射</div>
+                                    <div class="block-desc" data-i18n="api.modelMapOrphansDesc">仅展示未出现在上方三类模型列表中的孤立规则映射；可直接改名或删除。</div>
                                 </div>
                                 <button id="addModelMapBtn" class="ghost-btn" type="button" onclick="addModelMapRow()"><i data-lucide="plus" class="w-3.5 h-3.5"></i><span data-i18n="api.modelMapAdd">新增映射</span></button>
                             </div>
@@ -587,6 +587,6 @@
         </div>
     </div>
 
-    <script src="/static/js/api-settings.js?v=1.5.4.1796715971"></script>
+    <script src="/static/js/api-settings.js?v=1.5.4.1798524427"></script>
 </body>
 </html>

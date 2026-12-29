@@ -3367,6 +3367,7 @@ function applyModelPicker(){
     item.video_models = video;
     item.model_names = modelNames;
     renderModels('image'); renderModels('chat'); renderModels('video');
+    renderModelMap();
     renderMsLoras();
     setStatus(`已应用 · 生图 ${image.length} / LLM ${chat.length} / 视频 ${video.length}，点保存生效`);
     closeModelPicker();
@@ -3414,13 +3415,20 @@ function renderModels(kind){
         return;
     }
     const showProtocol = kind !== 'video' && providerSupportsModelProtocol(item);
+    const modelMap = (item && item.model_map && typeof item.model_map === 'object') ? item.model_map : {};
     list.innerHTML = models.map((model, index) => {
         const label = modelDisplayName(model, item);
+        const mapKey = String(model || '').trim();
+        const mapValue = mapKey && Object.prototype.hasOwnProperty.call(modelMap, mapKey) ? String(modelMap[mapKey] || '') : '';
         return `
             <div class="model-row has-credit${showProtocol ? ' has-protocol' : ''}">
                 <div class="model-id-field">
                     ${label && label !== model ? `<div class="model-display-name">${escapeHtml(label)}</div>` : ''}
                     <input value="${escapeAttr(model)}" oninput="updateModel('${kind}', ${index}, this.value)">
+                </div>
+                <div class="model-map-field">
+                    <span class="model-map-caption">${escapeHtml(tr('api.modelMapUpstreamLabel'))}</span>
+                    <input value="${escapeAttr(mapValue)}" placeholder="${escapeAttr(tr('api.modelMapInlinePh'))}" title="${escapeAttr(tr('api.modelMapInlineTitle'))}" oninput="updateModelRowMap('${kind}', ${index}, this.value)">
                 </div>
                 ${modelCreditCellHtml(kind, model, item?.id || '')}
                 ${modelProtocolSelectHtml(kind, index, model, item)}
@@ -3443,14 +3451,40 @@ function modelMapOptionsHtml(values){
     return unique((values || []).map(v => String(v || '').trim()).filter(Boolean))
         .map(v => `<option value="${escapeAttr(v)}"></option>`).join('');
 }
+function modelMapUiRows(item){
+    if(!item) return [];
+    if(!Array.isArray(item._modelMapOrphanRows)){
+        const map = (item.model_map && typeof item.model_map === 'object') ? item.model_map : {};
+        const listed = new Set([
+            ...(item.image_models || []),
+            ...(item.chat_models || []),
+            ...(item.video_models || [])
+        ].map(v => String(v || '').trim()).filter(Boolean));
+        item._modelMapOrphanRows = Object.keys(map)
+            .filter(key => !listed.has(String(key || '').trim()))
+            .map(key => ({key, value:String(map[key] || '')}));
+    }
+    return item._modelMapOrphanRows;
+}
 function renderModelMap(){
     if(!modelMapList) return;
     const item = provider();
-    const rows = modelMapRows(item);
+    const listed = new Set([
+        ...(item?.image_models || []),
+        ...(item?.chat_models || []),
+        ...(item?.video_models || [])
+    ].map(v => String(v || '').trim()).filter(Boolean));
+    const rows = modelMapUiRows(item).filter(row => {
+        const key = String(row.key || '').trim();
+        return !key || !listed.has(key);
+    });
+    const block = document.getElementById('modelMapBlock');
     if(!rows.length){
-        modelMapList.innerHTML = `<div class="empty">${tr('api.modelMapEmpty')}</div>`;
+        if(block) block.hidden = true;
+        modelMapList.innerHTML = '';
         return;
     }
+    if(block) block.hidden = false;
     const sources = [...(item?.image_models || []), ...(item?.chat_models || []), ...(item?.video_models || [])];
     const targets = [...lastFetchedAll, ...rows.map(row => row.value)];
     modelMapList.innerHTML = rows.map((row, index) => `
@@ -3466,28 +3500,62 @@ function renderModelMap(){
 function addModelMapRow(){
     const item = provider();
     if(!item) return;
-    modelMapRows(item).push({key:'', value:''});
+    modelMapUiRows(item).push({key:'', value:''});
     renderModelMap();
 }
 function updateModelMapRow(index, field, value){
     const item = provider();
-    const rows = modelMapRows(item);
+    const rows = modelMapUiRows(item);
     if(!rows[index]) return;
+    const oldKey = String(rows[index].key || '').trim();
     rows[index][field] = value;
+    if(item && item.model_map && typeof item.model_map === 'object'){
+        const key = String(rows[index]?.key || '').trim();
+        const target = String(rows[index]?.value || '').trim();
+        if(oldKey && oldKey !== key) delete item.model_map[oldKey];
+        if(key && target) item.model_map[key] = target;
+        else if(key) delete item.model_map[key];
+    }
 }
 function removeModelMapRow(index){
     const item = provider();
-    const rows = modelMapRows(item);
+    const rows = modelMapUiRows(item);
+    const removed = rows[index];
     rows.splice(index, 1);
+    const key = String(removed?.key || '').trim();
+    if(key && item.model_map && typeof item.model_map === 'object') delete item.model_map[key];
     renderModelMap();
 }
+function updateModelRowMap(kind, index, value){
+    const item = provider();
+    if(!item) return;
+    const key = kind === 'image' ? 'image_models' : kind === 'video' ? 'video_models' : 'chat_models';
+    const name = String(item[key]?.[index] || '').trim();
+    if(!name) return;
+    if(!item.model_map || typeof item.model_map !== 'object') item.model_map = {};
+    const target = String(value || '').trim();
+    if(target) item.model_map[name] = target;
+    else delete item.model_map[name];
+}
 function normalizedModelMap(item){
-    const rows = modelMapRows(item);
+    const rows = item ? modelMapUiRows(item) : [];
+    const map = (item && item.model_map && typeof item.model_map === 'object') ? item.model_map : {};
+    const listed = new Set([
+        ...(item?.image_models || []),
+        ...(item?.chat_models || []),
+        ...(item?.video_models || [])
+    ].map(v => String(v || '').trim()).filter(Boolean));
     const out = {};
+    Object.keys(map).forEach(rawKey => {
+        const key = String(rawKey || '').trim();
+        const value = String(map[rawKey] || '').trim();
+        if(key && value && listed.has(key)) out[key] = value;
+    });
     rows.forEach(row => {
         const key = String(row.key || '').trim();
         const value = String(row.value || '').trim();
         if(key && value) out[key] = value;
+        else if(key) delete out[key];
     });
     return out;
 }
@@ -3735,9 +3803,14 @@ function updateModel(kind, index, value){
             && Object.prototype.hasOwnProperty.call(item.model_map, oldName) && !Object.prototype.hasOwnProperty.call(item.model_map, newName)){
         item.model_map[newName] = item.model_map[oldName];
         delete item.model_map[oldName];
-        if(Array.isArray(item._modelMapRows)){
-            item._modelMapRows.forEach(row => { if(row.key === oldName) row.key = newName; });
+        if(Array.isArray(item._modelMapOrphanRows)){
+            item._modelMapOrphanRows.forEach(row => { if(row.key === oldName) row.key = newName; });
         }
+    }
+    if(oldName && oldName !== newName && item.model_map && typeof item.model_map === 'object'){
+        const stillUsed = ['image_models', 'chat_models', 'video_models'].some(k =>
+            Array.isArray(item[k]) && item[k].some((m, i) => !(k === key && i === index) && String(m || '').trim() === oldName));
+        if(!stillUsed) delete item.model_map[oldName];
     }
     // 重命名时迁移该模型的积分单价（m21440：单价按「供应商::模型」存，同名模型在不同 API 下各自独立）
     if(oldName && newName && oldName !== newName && typeof modelCreditsMap === 'function'){
@@ -3782,8 +3855,12 @@ function removeModel(kind, index){
     if(removed && item.model_names && typeof item.model_names === 'object' && !modelProtocolStillUsed(item, removed)){
         delete item.model_names[removed];
     }
+    if(removed && item.model_map && typeof item.model_map === 'object' && !modelProtocolStillUsed(item, removed)){
+        delete item.model_map[removed];
+    }
     renderModels(kind);
     if(kind === 'image') renderMsLoras();
+    renderModelMap();
 }
 async function loadProviders(){
     setStatus(tr('api.loading'));

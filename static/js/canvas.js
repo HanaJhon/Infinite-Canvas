@@ -841,8 +841,15 @@ function resolveImageModel(value){
     if(value === 'nano') return models.nano;
     return value || allImageModels(managedProviderId)[0] || models.gpt;
 }
-function isGptImageAutoSizeModel(model){
-    const raw = String(model || '').trim().toLowerCase();
+function canvasRuleModel(model, providerId){
+    const raw = resolveImageModel(model);
+    try {
+        if(typeof resolveModelRuleId === 'function') return resolveModelRuleId(providerId || managedProviderId, raw) || raw;
+    } catch(e) {}
+    return raw;
+}
+function isGptImageAutoSizeModel(model, providerId){
+    const raw = String(canvasRuleModel(model, providerId) || '').trim().toLowerCase();
     const normalized = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     const compact = raw.replace(/[^a-z0-9]+/g, '');
     return normalized === 'gpt-image-2'
@@ -853,8 +860,8 @@ function isGptImageAutoSizeModel(model){
         || compact.startsWith('gptimage2')
         || compact.endsWith('gptimage2');
 }
-function defaultApiImageResolution(model){
-    return isGptImageAutoSizeModel(resolveImageModel(model)) ? '4k' : '1k';
+function defaultApiImageResolution(model, providerId){
+    return isGptImageAutoSizeModel(model, providerId) ? '4k' : '1k';
 }
 function normalizedImageQuality(value){
     const quality = String(value || 'auto').trim().toLowerCase();
@@ -1066,9 +1073,10 @@ function exceedsFourKStandard(width, height){
 }
 function normalizeApiNodeSizeChoice(node){
     if(!node) return;
-    const allowAuto = isGptImageAutoSizeModel(resolveImageModel(node.model));
-    if(allowAuto && node._apiResolutionUserSet !== true && (!node.resolution || node.resolution === '1k' || node.resolution === 'auto')) node.resolution = defaultApiImageResolution(node.model);
-    else if(!node.resolution) node.resolution = defaultApiImageResolution(node.model);
+    const providerId = node.apiProvider || managedProviderId;
+    const allowAuto = isGptImageAutoSizeModel(node.model, providerId);
+    if(allowAuto && node._apiResolutionUserSet !== true && (!node.resolution || node.resolution === '1k' || node.resolution === 'auto')) node.resolution = defaultApiImageResolution(node.model, providerId);
+    else if(!node.resolution) node.resolution = defaultApiImageResolution(node.model, providerId);
     if(!allowAuto && node.resolution === 'auto') node.resolution = '1k';
 }
 async function generatorSizeForRun(gen, refs){
@@ -1087,7 +1095,7 @@ async function generatorSizeForRun(gen, refs){
     const ratio = (gen.ratio === 'source' && !gen.customRatio)
         ? 'square'
         : (gen.ratio ?? 'square');
-    return apiImageSize(ratio, gen.resolution || defaultApiImageResolution(gen.model), gen.customRatio || '', gen.customSize || '');
+    return apiImageSize(ratio, gen.resolution || defaultApiImageResolution(gen.model, gen.apiProvider || managedProviderId), gen.customRatio || '', gen.customSize || '');
 }
 function normalizeApiNodeLayout(node){
     if(!node || node.type !== 'generator') return;
@@ -2634,7 +2642,7 @@ function addGeneratorNode(point){
     const p = point || defaultPoint(120, 0);
     const providerId = imageApiProviders()[0]?.id || '';
     const model = allImageModels(providerId)[0] || '';
-    return addNode({id:uid('gen'), type:'generator', x:p.x, y:p.y, apiProvider:providerId, model, ratio:'square', resolution:defaultApiImageResolution(model), customRatio:'', customSize:'', customRatioWidth:'', customRatioHeight:'', customWidth:'', customHeight:'', inputs:[]});
+    return addNode({id:uid('gen'), type:'generator', x:p.x, y:p.y, apiProvider:providerId, model, ratio:'square', resolution:defaultApiImageResolution(model, providerId), customRatio:'', customSize:'', customRatioWidth:'', customRatioHeight:'', customWidth:'', customHeight:'', inputs:[]});
 }
 function addMidjourneyNode(point){
     const p = point || defaultPoint(140, 0);
@@ -8457,7 +8465,7 @@ function renderGeneratorBody(node){
         const providerModels = providerImageModels(node.apiProvider);
         if(!providerModels.includes(resolveImageModel(node.model))) node.model = providerModels[0] || '';
         node._apiResolutionUserSet = false;
-        node.resolution = defaultApiImageResolution(node.model);
+        node.resolution = defaultApiImageResolution(node.model, node.apiProvider);
         modelSelect.innerHTML = imageModelOptions(node.model, node.apiProvider);
         syncSizeControls();
         syncQualityControls();
@@ -8469,7 +8477,7 @@ function renderGeneratorBody(node){
         e.stopPropagation();
         node.model = e.target.value;
         node._apiResolutionUserSet = false;
-        if(node.resolution !== 'custom') node.resolution = defaultApiImageResolution(node.model);
+        if(node.resolution !== 'custom') node.resolution = defaultApiImageResolution(node.model, node.apiProvider);
         syncSizeControls();
         syncQualityControls();
         scheduleSave();
@@ -8534,7 +8542,7 @@ function renderGeneratorBody(node){
     const syncSizeControls = () => {
         normalizeApiNodeSizeChoice(node);
         const autoOption = resolutionSelect.querySelector('option[value="auto"]');
-        if(autoOption) autoOption.disabled = !isGptImageAutoSizeModel(resolveImageModel(node.model));
+        if(autoOption) autoOption.disabled = !isGptImageAutoSizeModel(node.model, node.apiProvider);
         const squareOption = ratioSelect.querySelector('option[value="square"]');
         if(squareOption){
             squareOption.disabled = false;
@@ -8542,7 +8550,7 @@ function renderGeneratorBody(node){
         }
         const ratioValue = node.ratio && [...ratioSelect.options].some(opt => opt.value === node.ratio) ? node.ratio : 'square';
         ratioSelect.value = ratioValue;
-        resolutionSelect.value = node.resolution || defaultApiImageResolution(node.model);
+        resolutionSelect.value = node.resolution || defaultApiImageResolution(node.model, node.apiProvider);
         ratioSelect.disabled = node.resolution === 'custom' || node.resolution === 'auto';
         customRatioRow.style.display = (node.resolution !== 'auto' && (node.ratio === 'custom' || node.ratio === 'source')) ? 'flex' : 'none';
         customSizeRow.style.display = node.resolution === 'custom' ? 'flex' : 'none';
@@ -9943,7 +9951,7 @@ function applyRhEntrySelection(node, ref){
         node.rhModel = ref.id;
         node.model = ref.id;
         node.apiProvider = 'runninghub';
-        node.resolution = node.resolution || defaultApiImageResolution(ref.id);
+        node.resolution = node.resolution || defaultApiImageResolution(ref.id, 'runninghub');
         node.ratio = node.ratio || 'square';
         node.quality = node.quality || 'auto';
         node.count = Math.max(1, Math.min(8, Number(node.count || 1)));
@@ -10454,7 +10462,7 @@ function bindRhModelControls(wrap, node, media){
     const sync = () => {
         hydrateCustomParts();
         normalizeApiNodeSizeChoice(node);
-        if(resolutionSelect) resolutionSelect.value = node.resolution || defaultApiImageResolution(node.model);
+        if(resolutionSelect) resolutionSelect.value = node.resolution || defaultApiImageResolution(node.model, node.apiProvider || managedProviderId);
         if(ratioSelect) ratioSelect.value = node.ratio || 'square';
         if(qualitySelect) qualitySelect.value = node.quality || 'auto';
         if(countInput) countInput.value = Math.max(1, Math.min(8, Number(node.count || 1)));
@@ -10471,7 +10479,7 @@ function bindRhModelControls(wrap, node, media){
         control.oninput = control.onchange = e => {
             const field = control.dataset.rhModelField;
             if(field === 'resolution'){
-                node.resolution = e.target.value || defaultApiImageResolution(node.model);
+                node.resolution = e.target.value || defaultApiImageResolution(node.model, node.apiProvider || managedProviderId);
                 node._apiResolutionUserSet = true;
             } else if(field === 'ratio'){
                 node.ratio = e.target.value || 'square';

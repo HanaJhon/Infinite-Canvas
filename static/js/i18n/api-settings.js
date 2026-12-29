@@ -184,11 +184,15 @@
         "api.tagSeedance": { zh: "Seedance", en: "Seedance" },
         "api.tagAliyunBinding": { zh: "需绑定阿里云", en: "Requires Aliyun binding" },
         "api.tagGptImage2": { zh: "GPT image 2模型", en: "GPT image 2 Models" },
-        "api.modelMapTitle": { zh: "模型映射", en: "Model Mapping" },
-        "api.modelMapDesc": { zh: "仅发往上游时替换模型名；页面展示、历史记录与积分计费仍按原模型名。", en: "Replace model names only when sending upstream; UI, history and credits still use the original model name." },
+        "api.modelMapTitle": { zh: "模型规则映射", en: "Model Rule Mapping" },
+        "api.modelMapDesc": { zh: "仅用于匹配目标模型的参数规则（如 8K、尺寸比例、画质等）；页面展示、实际请求、历史记录与积分计费仍按原模型名。", en: "Only matches the target model's parameter rules (e.g. 8K, aspect ratio, quality); UI, upstream requests, history and credits still use the original model name." },
         "api.modelMapAdd": { zh: "新增映射", en: "Add Mapping" },
         "api.modelMapEmpty": { zh: "暂无映射", en: "No mappings" },
         "api.modelMapSourcePh": { zh: "原模型名", en: "Source model" },
-        "api.modelMapTargetPh": { zh: "上游实际模型名", en: "Upstream model ID" }
+        "api.modelMapTargetPh": { zh: "规则目标模型名（如 nano-banana-3）", en: "Rule target model (e.g. nano-banana-3)" },
+        "api.modelMapUpstreamLabel": { zh: "规则映射 ID（可选）", en: "Rule mapping ID (optional)" },
+        "api.modelMapInlinePh": { zh: "留空则按原名匹配规则", en: "Leave empty to match rules by original name" },
+        "api.modelMapInlineTitle": { zh: "仅用于触发目标模型的参数规则（如 8K、尺寸比例、画质等）；实际请求仍发原模型名。", en: "Only triggers the target model's parameter rules (e.g. 8K, aspect ratio, quality); upstream requests still use the original model name." },
+        "api.modelMapOrphansDesc": { zh: "仅展示未出现在上方三类模型列表中的孤立规则映射；可直接改名或删除。", en: "Shows only orphan rule mappings not present in the image / chat / video model lists above; rename or remove them directly." }
     });
 })();

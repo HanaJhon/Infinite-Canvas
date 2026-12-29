@@ -1305,21 +1305,33 @@ function smartLoopRoundSettings(runSettings, ctx=smartLoopContext){
 //    （配置里已有文档未收录的 `nano-banana-2-lite`），写死集合必然反复失效。
 // 🚨 必须排除带 "/" 的：RunningHub 的模型名形如 "nano-banana/text-to-image-official-stable"，
 //    含同样子串但走完全不同的通道。
-function isNanoBananaAutoRatioModel(model){
-    const name = String(model || '').trim().toLowerCase();
+function smartRuleModel(model, providerId){
+    try {
+        if(typeof resolveModelRuleId === 'function') return resolveModelRuleId(providerId || settings.provider_id, model);
+    } catch(e) {}
+    return String(model || '');
+}
+function smartVideoRuleModel(model, providerId){
+    try {
+        if(typeof resolveModelRuleId === 'function') return resolveModelRuleId(providerId || settings.videoProvider, model);
+    } catch(e) {}
+    return String(model || '');
+}
+function isNanoBananaAutoRatioModel(model, providerId){
+    const name = String(smartRuleModel(model, providerId) || '').trim().toLowerCase();
     if(!name || name.includes('/')) return false;
     if(name === 'nano-banana') return true;
     // 要求横线后至少还有一个字符（'nano-banana-' 这种空后缀不算）
     return name.startsWith('nano-banana-') && name.length > 'nano-banana-'.length;
 }
 // nano-banana-2 系列**额外**支持 1:4 / 4:1 / 1:8 / 8:1（其他 nano 系不支持）
-function isNanoBanana2SeriesModel(model){
-    return String(model || '').trim().toLowerCase().startsWith('nano-banana-2');
+function isNanoBanana2SeriesModel(model, providerId){
+    return String(smartRuleModel(model, providerId) || '').trim().toLowerCase().startsWith('nano-banana-2');
 }
 // nano-banana-3 / gemini-nano-banana-3（Gemini Nano Banana 3，官方文档 2026-12-09 核对）：
 // 比 2 系多一档 8K（约 6700 万像素），1:4 / 4:1 / 1:8 / 8:1 四个极端比例同样支持。
-function isNanoBanana3Model(model){
-    const name = String(model || '').trim().toLowerCase();
+function isNanoBanana3Model(model, providerId){
+    const name = String(smartRuleModel(model, providerId) || '').trim().toLowerCase();
     // 带 "/" 的是 RunningHub 那类通道（nano-banana/xxx），不走 Grsai，别给它开 8K
     if(!name || name.includes('/')) return false;
     return name.startsWith('nano-banana-3') || name.startsWith('gemini-nano-banana-3');
@@ -1339,11 +1351,11 @@ function providerIsGrsaiChannel(providerId){
 function nanoBanana3Has8k(){ return isNanoBanana3Model(settings.model) && !providerIsGrsaiChannel(); }
 
 // 兼容旧名：原先只认 nano-banana-pro，导致 2.1 / 2 / fast 都拿不到 auto 比例选项。
-function isNanoBananaProAutoRatioModel(model){
-    return isNanoBananaAutoRatioModel(model);
+function isNanoBananaProAutoRatioModel(model, providerId){
+    return isNanoBananaAutoRatioModel(model, providerId);
 }
-function isGptImageAutoSizeModel(model){
-    const raw = String(model || '').trim().toLowerCase();
+function isGptImageAutoSizeModel(model, providerId){
+    const raw = String(smartRuleModel(model, providerId) || '').trim().toLowerCase();
     const normalized = raw.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     const compact = raw.replace(/[^a-z0-9]+/g, '');
     return normalized === 'gpt-image-2'
@@ -1354,10 +1366,10 @@ function isGptImageAutoSizeModel(model){
         || compact.startsWith('gptimage2')
         || compact.endsWith('gptimage2');
 }
-function defaultSmartApiResolution(model){
+function defaultSmartApiResolution(model, providerId){
     /* 基础款 gpt-image-2 / 2.5 / 2.6 只有一档尺寸，默认给 1K；像素档默认 4K。 */
-    if(isGptImageBaseModel(model)) return '1k';
-    return isGptImageAutoSizeModel(model) ? '4k' : '1k';
+    if(isGptImageBaseModel(model, providerId)) return '1k';
+    return isGptImageAutoSizeModel(model, providerId) ? '4k' : '1k';
 }
 function mediaItemForStorage(item){
     if(!item || typeof item !== 'object') return item;
@@ -3806,9 +3818,9 @@ function sanitizeSmartApiSelection(target=settings){
         if(models.length && !models.includes(target.model)) target.model = models[0] || '';
     }
     if((target.engine || 'api') === 'api' && (target.apiKind || 'image') !== 'video'){
-        const allowAuto = isGptImageAutoSizeModel(target.model);
-        const allowAutoRatio = isNanoBananaProAutoRatioModel(target.model);
-        if(!target.resolution) target.resolution = allowAuto ? defaultSmartApiResolution(target.model) : '1k';
+        const allowAuto = isGptImageAutoSizeModel(target.model, target.provider_id);
+        const allowAutoRatio = isNanoBananaProAutoRatioModel(target.model, target.provider_id);
+        if(!target.resolution) target.resolution = allowAuto ? defaultSmartApiResolution(target.model, target.provider_id) : '1k';
         if(!allowAuto && target.resolution === 'auto') target.resolution = '1k';
         if(!allowAutoRatio && target.ratio === 'auto') target.ratio = 'square';
     }
@@ -3871,7 +3883,7 @@ function renderVideoDurationControl(){
     // 🚨 时长上限按模型给（Apifox 文档 2026-10-19）：
     //    · agnes-video-2.5 → 4~12 秒
     //    · minimax-h3      → 1~15 秒，但**1080p 最多 10 秒**（文档原话「支持1~15秒，1080p最多支持10秒」）
-    const name = String(settings.videoModel || '').trim().toLowerCase();
+    const name = String(smartVideoRuleModel(settings.videoModel) || '').trim().toLowerCase();
     // wan-3.0 文档写「支持 2~30 秒」（Apifox 531060669e0，2026-11-06 核对）
     const isWan = name === 'wan-3.0';
     const dMin = isWan ? 2 : (name.startsWith('agnes-video-') ? 4 : 1);
@@ -3918,7 +3930,7 @@ function renderVideoResolutionControl(){
     //    · minimax-h3      → 480p / 768p / 1080p（原先是错的 2K/768P）
     //    · agnes-video-*   → 720p / 1080p / 2k（原先缺 2k）
     //    · 其他通道        → 保持通用档位
-    const videoModelName = String(settings.videoModel || '').trim().toLowerCase();
+    const videoModelName = String(smartVideoRuleModel(settings.videoModel) || '').trim().toLowerCase();
     const isMinimax = videoModelName === 'minimax-h3';
     const isAgnesVideo = videoModelName.startsWith('agnes-video-');
     const isWanVideo = videoModelName === 'wan-3.0';
@@ -4050,18 +4062,18 @@ const GPT_IMAGE_BASE_SIZES = {
 };
 /* 只认「基础款」：gpt-image-2 / gpt-image-2.5 / gpt-image-2.6。
    -vip / -flare / -sunburst 是像素档，走 GPT_IMAGE_FAMILY_SIZES 那套 1K/2K/4K。 */
-function isGptImageBaseModel(model){
-    return /^gpt-image-2(\.\d+)?$/i.test(String(model || '').trim());
+function isGptImageBaseModel(model, providerId){
+    return /^gpt-image-2(\.\d+)?$/i.test(String(smartRuleModel(model, providerId) || '').trim());
 }
 /* 按「比例 key（SIZE_MAP 那套）+ 分辨率档 + 模型」查官方尺寸；查不到返回空串，交回通用逻辑。 */
-function gptImageFamilySize(ratioKey, resolutionValue, model=''){
-    if(!isGptImageAutoSizeModel(model)) return '';
+function gptImageFamilySize(ratioKey, resolutionValue, model='', providerId){
+    if(!isGptImageAutoSizeModel(model, providerId)) return '';
     const res = String(resolutionValue || '1k').toLowerCase();
     if(res === 'auto') return 'auto';
     const ratio = API_RATIO_VALUES[ratioKey]
         || (String(ratioKey || '').includes(':') ? String(ratioKey) : '');
     if(!ratio) return '';
-    if(isGptImageBaseModel(model)) return GPT_IMAGE_BASE_SIZES[ratio] || '';
+    if(isGptImageBaseModel(model, providerId)) return GPT_IMAGE_BASE_SIZES[ratio] || '';
     const arr = GPT_IMAGE_FAMILY_SIZES[ratio];
     if(!arr || !arr.length) return '';
     const idx = {'1k':0, '2k':1, '4k':2}[res];
@@ -4114,16 +4126,16 @@ const NANO_BANANA_EXTREME_SIZES = {
     '8:1' : ['3072x384',  '6144x768',  '12288x1536']
 };
 /* gemini-3-pro-image-preview / gemini-2.5-flash-image 这类。别把 gemini-*-flash 纯文本模型算进来。 */
-function isGeminiImageModel(model){
-    const name = String(model || '').trim().toLowerCase();
+function isGeminiImageModel(model, providerId){
+    const name = String(smartRuleModel(model, providerId) || '').trim().toLowerCase();
     if(!name) return false;
     const tail = name.includes('/') ? name.split('/').pop() : name;
     return /^gemini[-a-z0-9.]*image/.test(tail);
 }
 /* 按「比例 key（SIZE_MAP 那套）/ 比例字符串 + 分辨率档 + 模型」查官方尺寸；查不到返回空串。 */
-function nanoBananaFamilySize(ratioKey, resolutionValue, model=''){
-    const name = String(model || '').trim().toLowerCase();
-    if(!isNanoBananaAutoRatioModel(name) && !isGeminiImageModel(name)) return '';
+function nanoBananaFamilySize(ratioKey, resolutionValue, model='', providerId){
+    const name = String(smartRuleModel(model, providerId) || '').trim().toLowerCase();
+    if(!isNanoBananaAutoRatioModel(name, providerId) && !isGeminiImageModel(name, providerId)) return '';
     const res = String(resolutionValue || '1k').toLowerCase();
     if(res === 'auto') return 'auto';
     const idx = {'1k':0, '2k':1, '4k':2, '8k':3}[res];
@@ -4131,9 +4143,9 @@ function nanoBananaFamilySize(ratioKey, resolutionValue, model=''){
     const ratio = API_RATIO_VALUES[ratioKey]
         || (String(ratioKey || '').includes(':') ? String(ratioKey).trim() : '');
     if(!ratio) return '';
-    const arr = isNanoBanana3Model(name)
+    const arr = isNanoBanana3Model(name, providerId)
         ? NANO_BANANA_3_SIZES[ratio]
-        : ((isNanoBanana2SeriesModel(name) && NANO_BANANA_EXTREME_SIZES[ratio]) || NANO_BANANA_SIZES[ratio]);
+        : ((isNanoBanana2SeriesModel(name, providerId) && NANO_BANANA_EXTREME_SIZES[ratio]) || NANO_BANANA_SIZES[ratio]);
     if(!arr || !arr.length) return '';
     return arr[Math.min(idx, arr.length - 1)];
 }
@@ -4141,11 +4153,11 @@ function nanoBananaFamilySize(ratioKey, resolutionValue, model=''){
    查不到返回空串，调用方回落通用 apiImageSize。
    customRatioValue 用于 ratio='source'/'custom'：那种情况 ratioKey 不是 SIZE_MAP 的 key，
    真正的比例（可能正是识别出来的标准比例，如 "4:3"）在 customRatio 里。 */
-function officialImageSize(ratioValue, resolutionValue, model, customRatioValue=''){
+function officialImageSize(ratioValue, resolutionValue, model, customRatioValue='', providerId){
     const key = (ratioValue === 'custom' || ratioValue === 'source') ? (customRatioValue || '') : ratioValue;
     if(!key) return '';
-    return gptImageFamilySize(key, resolutionValue, model)
-        || nanoBananaFamilySize(key, resolutionValue, model);
+    return gptImageFamilySize(key, resolutionValue, model, providerId)
+        || nanoBananaFamilySize(key, resolutionValue, model, providerId);
 }
 /* 尺寸护栏（2026-10-21）：模型有硬性尺寸上限时，**在出图前就压到合规范围**，
    别等上游报错再把红字甩给老板。
@@ -4155,12 +4167,12 @@ function officialImageSize(ratioValue, resolutionValue, model, customRatioValue=
       画布 agent 这条路一次都没调 —— 两边算法必须保持一致（16 对齐、等比缩、长边≤3840）。 */
 const GPT_IMAGE2_MAX_EDGE = 3840;
 const GPT_IMAGE2_MAX_PIXELS = 8294400;
-function agentGuardGenSize(size, model){
+function agentGuardGenSize(size, model, providerId){
     const raw = String(size || '').trim();
     if(!raw || raw.toLowerCase() === 'auto') return {size:raw, note:''};
     /* 只对「已知上限」的模型动手。别的模型（nano-banana 等）确实能吃 4K，
        压了反而降质 —— 不许为了保险一刀切。 */
-    if(!isGptImageAutoSizeModel(model)) return {size:raw, note:''};
+    if(!isGptImageAutoSizeModel(model, providerId)) return {size:raw, note:''};
     const m = raw.match(/^(\d+)\s*[xX*]\s*(\d+)$/);
     if(!m) return {size:raw, note:''};
     const w = Number(m[1]), h = Number(m[2]);
@@ -4885,8 +4897,9 @@ const GPT_IMAGE_QUALITY_OPTIONS = {
     'gpt-image-2.6-flare': ['auto','low','medium','high','xhigh','max'],
     'gpt-image-2.6-sunburst': ['auto','low','medium','high','xhigh','max']
 };
-function qualityOptionsForModel(model){
-    return GPT_IMAGE_QUALITY_OPTIONS[String(model || '').trim().toLowerCase()] || ['auto','low','medium','high'];
+function qualityOptionsForModel(model, providerId){
+    const rule = smartRuleModel(model, providerId);
+    return GPT_IMAGE_QUALITY_OPTIONS[String(rule || '').trim().toLowerCase()] || ['auto','low','medium','high'];
 }
 function renderQualityControl(){
     const options = qualityOptionsForModel(settings.model);
@@ -4909,8 +4922,8 @@ const GPT_CUSTOM_SIZE_STEP = 16;
 const GPT_CUSTOM_SIZE_MAX_SIDE = 3840;
 const GPT_CUSTOM_SIZE_MIN_PIXELS = 655360;
 const GPT_CUSTOM_SIZE_MAX_PIXELS = 8294400;
-function gptSizeCustomApplicable(model){
-    return /^gpt-image-/i.test(String(model || '').trim());
+function gptSizeCustomApplicable(model, providerId){
+    return /^gpt-image-/i.test(String(smartRuleModel(model, providerId) || '').trim());
 }
 function gptCustomSizeIssue(width, height){
     const w = Math.round(Number(width) || 0);
@@ -4940,8 +4953,8 @@ const OUTPUT_FORMAT_VALUES = ['auto', 'png', 'jpeg', 'webp', 'gif'];
 /* GPT Image 系：png/jpeg/webp 都认（jpeg/webp 才能带压缩质量，实测上游真的回 JPEG/WEBP），
    gif 与 svg 只给 2.6 系（2.6 / 2.6-flare / 2.6-sunburst）。口径同 alasano/gpt-image-playground
    的 src/lib/models.ts：2.5 系 gif=false svg=false，2.6 系两个都为 true。 */
-function outputFormatOptionsForModel(model){
-    const name = String(model || '').trim().toLowerCase();
+function outputFormatOptionsForModel(model, providerId){
+    const name = String(smartRuleModel(model, providerId) || '').trim().toLowerCase();
     if(!/^gpt-image-/.test(name)) return OUTPUT_FORMAT_VALUES;
     const list = ['auto', 'png', 'jpeg', 'webp'];
     if(/^gpt-image-2\.6/.test(name)) list.push('gif', 'svg');
@@ -4958,11 +4971,12 @@ const GIF_CAPABLE_MODEL = /gpt-image-2\.6/i;
 const GIF_PROMPT_HINT = /gif|动图|动态图|循环动画|逐帧|动画/i;
 function outputFormatPayload(runSettings=settings, promptText=''){
     let value = normalizeOutputFormat(runSettings?.outputFormat);
+    const providerId = runSettings?.provider_id || settings.provider_id;
     // 换了模型（gpt-2.6 → nano-banana / gemini）后 settings 里可能还留着 gif/svg，
     // 这里按「该模型允许的选项」再夹一次，避免把非法格式发给上游。
-    const allowed = outputFormatOptionsForModel(runSettings?.model);
+    const allowed = outputFormatOptionsForModel(runSettings?.model, providerId);
     if(!allowed.includes(value)) value = 'auto';
-    if(value === 'auto' && GIF_CAPABLE_MODEL.test(String(runSettings?.model || '')) && GIF_PROMPT_HINT.test(String(promptText || ''))){
+    if(value === 'auto' && GIF_CAPABLE_MODEL.test(smartRuleModel(runSettings?.model, providerId)) && GIF_PROMPT_HINT.test(String(promptText || ''))){
         value = 'gif';
     }
     return value === 'auto' ? '' : value;
@@ -4974,7 +4988,7 @@ const GIF_DELAY_OPTIONS = [0, 50, 100, 200, 400, 800, 1500];
 function gifControlActive(runSettings=settings){
     // 只给 GPT 2.6 系：nano / gemini 的输出格式是原样透传，不该冒出帧数/时长
     return normalizeOutputFormat(runSettings?.outputFormat) === 'gif'
-        && GIF_CAPABLE_MODEL.test(String(runSettings?.model || ''));
+        && GIF_CAPABLE_MODEL.test(smartRuleModel(runSettings?.model, runSettings?.provider_id || settings.provider_id));
 }
 function gifFramesForRun(runSettings=settings){
     if(!gifControlActive(runSettings)) return 0;
@@ -5011,10 +5025,10 @@ const GPT_ADV_MODERATIONS = [['auto',null],['low','smart.advLow']];
 const GPT_ADV_COMPLEXITIES = [['auto',null],['low','smart.advLow'],['medium','smart.advMedium'],['high','smart.advHigh']];
 const GPT_ADV_COMPRESSIONS = [['auto',null],['95',null],['85',null],['70',null],['50',null]];
 function gptAdvancedCapable(runSettings=settings){
-    return /^gpt-image-/.test(String(runSettings?.model || '').trim().toLowerCase());
+    return /^gpt-image-/.test(String(smartRuleModel(runSettings?.model, runSettings?.provider_id || settings.provider_id) || '').trim().toLowerCase());
 }
-function gptComplexityCapable(model){
-    return /^gpt-image-2\.6/.test(String(model || '').trim().toLowerCase());
+function gptComplexityCapable(model, providerId){
+    return /^gpt-image-2\.6/.test(String(smartRuleModel(model, providerId) || '').trim().toLowerCase());
 }
 function gptAdvancedFormat(runSettings=settings){
     const fmt = normalizeOutputFormat(runSettings?.outputFormat);
@@ -5028,7 +5042,7 @@ function gptAdvancedModeration(runSettings=settings){
     return String(runSettings?.moderation || '').trim().toLowerCase() === 'low' ? 'low' : 'auto';
 }
 function gptAdvancedComplexity(runSettings=settings){
-    if(!gptComplexityCapable(runSettings?.model)) return 'auto';
+    if(!gptComplexityCapable(runSettings?.model, runSettings?.provider_id || settings.provider_id)) return 'auto';
     const v = String(runSettings?.complexity || '').trim().toLowerCase();
     return ['low','medium','high'].includes(v) ? v : 'auto';
 }
@@ -5042,7 +5056,7 @@ function gptAdvancedCompression(runSettings=settings){
 function gptAdvancedPayload(runSettings=settings){
     // nano-banana-3（Grsai 公告 2026-12-10）：图层拆分/透明背景都是提示词驱动，透明只出 PNG，
     // 所以这里只透传 background=transparent，其余 gpt-image 专属参数一律不发。
-    if(isNanoBanana3Model(runSettings?.model)){
+    if(isNanoBanana3Model(runSettings?.model, runSettings?.provider_id || settings.provider_id)){
         return gptAdvancedBackground(runSettings) === 'transparent' ? { background: 'transparent' } : {};
     }
     if(!gptAdvancedCapable(runSettings)) return {};
@@ -5059,7 +5073,8 @@ function gptAdvancedPayload(runSettings=settings){
     return out;
 }
 function renderAdvancedControls(runSettings=settings){
-    const nb3Only = isNanoBanana3Model(runSettings?.model);
+    const providerId = runSettings?.provider_id || settings.provider_id;
+    const nb3Only = isNanoBanana3Model(runSettings?.model, providerId);
     if(!gptAdvancedCapable(runSettings) && !nb3Only) return '';
     const autoLabel = escapeHtml(tr('smart.formatAuto') || '自动');
     const row = (title, param, options, current, disabled=false) => `<div class="adv-row${disabled ? ' is-off' : ''}">
@@ -5077,7 +5092,7 @@ function renderAdvancedControls(runSettings=settings){
     } else {
         rows.push(row(tr('smart.advBackground') || '背景', 'background', GPT_ADV_BACKGROUNDS, gptAdvancedBackground(runSettings)));
         rows.push(row(tr('smart.advModeration') || '审核', 'moderation', GPT_ADV_MODERATIONS, gptAdvancedModeration(runSettings)));
-        if(gptComplexityCapable(runSettings.model)){
+        if(gptComplexityCapable(runSettings.model, providerId)){
             rows.push(row(tr('smart.advComplexity') || '复杂度', 'complexity', GPT_ADV_COMPLEXITIES, gptAdvancedComplexity(runSettings)));
         }
         // 压缩质量只对 jpeg/webp 有意义：不适用时仍列出但置灰，免得以为缺功能
@@ -5873,7 +5888,7 @@ function bindDynamicParams(){
             setDynamicSetting(param, btn.dataset.smartValue);
             if(param === 'videoModel'){
                 // 切换视频模型时把分辨率纠正到该模型支持的档位（与 renderVideoResolutionControl 同一套规则）
-                const name = String(settings.videoModel || '').trim().toLowerCase();
+                const name = String(smartVideoRuleModel(settings.videoModel) || '').trim().toLowerCase();
                 const allow = name === 'minimax-h3'
                     ? ['480p', '768p', '1080p']
                     : name.startsWith('agnes-video-')
@@ -5897,7 +5912,7 @@ function bindDynamicParams(){
             }
             if(param === 'videoResolution'){
                 // 切到 minimax-h3 的 1080p → 同样把超长时长收回到 10 秒
-                const name = String(settings.videoModel || '').trim().toLowerCase();
+                const name = String(smartVideoRuleModel(settings.videoModel) || '').trim().toLowerCase();
                 if(name === 'minimax-h3' && String(settings.videoResolution || '').trim().toLowerCase() === '1080p' && Number(settings.videoDuration) > 10){
                     settings.videoDuration = 10;
                 }
@@ -13774,7 +13789,7 @@ function splitLayersRenderModelSelects(){
     const engineHint = splitLayersEl('splitLayersEngineHint');
     if(engineHint){
         const selected = splitLayersResolveImageSelection(settings);
-        const useNb3 = isNanoBanana3Model(selected.model);
+        const useNb3 = isNanoBanana3Model(selected.model, selected.provider_id);
         engineHint.textContent = useNb3
             ? `${tr('smart.splitLayersEngineNb3')} · ${selected.model}`
             : `${tr('smart.splitLayersEngineFallback')}${selected.model ? ' · ' + selected.model : ''}`;
@@ -14706,7 +14721,7 @@ function splitLayersNb3Pick(){
     const ranked = provs.slice().sort((a, b) =>
         (providerIsGrsaiChannel(b.id) ? 1 : 0) - (providerIsGrsaiChannel(a.id) ? 1 : 0));
     for(const p of ranked){
-        const model = (providerImageModels(p.id) || []).find(m => isNanoBanana3Model(m));
+        const model = (providerImageModels(p.id) || []).find(m => isNanoBanana3Model(m, p.id));
         if(model) return {provider_id: p.id, model};
     }
     return null;
@@ -14758,7 +14773,7 @@ function splitLayersDefaultImageSelection(){
 function splitLayersResolveRunConfig(source = settings){
     const img = splitLayersResolveImageSelection(source);
     const chat = splitLayersChatRunSelection();
-    const engineSpec = isNanoBanana3Model(img.model) ? {engine:'nb3'} : {engine:'auto'};
+    const engineSpec = isNanoBanana3Model(img.model, img.provider_id) ? {engine:'nb3'} : {engine:'auto'};
     return {
         provider_id: chat.provider_id,
         model: chat.model,
@@ -23912,14 +23927,14 @@ async function handleSmartImageDropPayload(payload, targetId='', opts={}){
     }
 }
 function sizeForRun(sourceSettings=settings){
-    const fallbackResolution = sourceSettings.engine === 'api' && isGptImageAutoSizeModel(sourceSettings.model)
-        ? defaultSmartApiResolution(sourceSettings.model)
+    const fallbackResolution = sourceSettings.engine === 'api' && isGptImageAutoSizeModel(sourceSettings.model, sourceSettings.provider_id)
+        ? defaultSmartApiResolution(sourceSettings.model, sourceSettings.provider_id)
         : '1k';
     const res = sourceSettings.resolution || fallbackResolution;
     /* 有官方尺寸表的模型先查表：gpt-image 系（像素档 1K/2K/4K、基础款只有一档）、
        nano-banana / gemini 图像模型（写死的 1K/2K/4K）。
        不查表会用通用 SIZE_MAP（1:1 4K = 4096×4096、21:9 1K = 1280×544、4:3 1K = 1344×1008）→ 全不是官方值。 */
-    const famSize = officialImageSize(sourceSettings.ratio || 'square', res, sourceSettings.model, sourceSettings.customRatio || '');
+    const famSize = officialImageSize(sourceSettings.ratio || 'square', res, sourceSettings.model, sourceSettings.customRatio || '', sourceSettings.provider_id);
     if(famSize && famSize !== 'custom') return famSize;
     return apiImageSize(sourceSettings.ratio || 'square', res, sourceSettings.customRatio || '', sourceSettings.customSize || '') || '1024x1024';
 }
@@ -26831,10 +26846,10 @@ async function runApiGeneration(prompt, refs, runSettings=settings, options={}){
         provider_id:runSettings.provider_id,
         model:runSettings.model,
         size:inpaint?.size || sizeForRun(runSettings),
-        aspect_ratio:inpaint?.aspect_ratio || (isNanoBananaProAutoRatioModel(runSettings.model) && runSettings.ratio === 'auto'
+        aspect_ratio:inpaint?.aspect_ratio || (isNanoBananaProAutoRatioModel(runSettings.model, runSettings.provider_id) && runSettings.ratio === 'auto'
             ? 'auto'
             : API_RATIO_VALUES[runSettings.ratio] || (runSettings.ratio === 'custom' ? String(runSettings.customRatio || '').trim() : '')),
-        resolution:['1k','2k','4k'].includes(runSettings.resolution) ? runSettings.resolution : '',
+        resolution:['1k','2k','4k','8k'].includes(runSettings.resolution) ? runSettings.resolution : '',
         quality:runSettings.quality || 'auto',
         output_format:outputFormatPayload(runSettings, prompt),
         // 节奏参数只跟着本次的 GIF 走；png/svg/静图一个都不许带
@@ -26871,8 +26886,8 @@ async function runApiGeneration(prompt, refs, runSettings=settings, options={}){
 // 🚨 为什么要把参数拼进 message 而不是让模型猜：H3 的指令行里有 S.SS（要两位小数的时长）、
 //    L2VA 要用 [Shot N]，不告诉模型真实时长它只能编。素材同理——模型看不到「用户贴了几张图」
 //    的语义，必须显式告诉它 Picture 1/2 分别是什么。
-function minimaxH3VideoSpecFor(modelName){
-    const name = String(modelName || '').trim().toLowerCase();
+function minimaxH3VideoSpecFor(modelName, providerId){
+    const name = String(smartVideoRuleModel(modelName, providerId) || '').trim().toLowerCase();
     if(name === 'minimax-h3') return {aspects:['portrait','landscape'],resolutions:['480p','768p','1080p'],maxSeconds:15,maxSeconds1080:10,maxImages:9};
     if(name.startsWith('agnes-video-')) return {aspects:['16:9','9:16','21:9','4:3','1:1','3:4'],resolutions:['720p','1080p','2k'],maxSeconds:12,maxImages:5};
     if(name === 'wan-3.0') return {aspects:['16:9','9:16','21:9','4:3','1:1','3:4'],resolutions:['480p','720p','1080p'],maxSeconds:30,maxImages:10};
@@ -26887,7 +26902,7 @@ function buildMinimaxH3Context(s, mediaRefs){
     const images = imageRefsOnly(refs);
     const audios = audioRefsOnly(refs);
     const videos = videoRefsOnly(refs);
-    const spec = minimaxH3VideoSpecFor(s?.videoModel);
+    const spec = minimaxH3VideoSpecFor(s?.videoModel, s?.videoProvider);
     const resolution = String(s?.videoResolution || '').trim();
     const rawDuration = Number(s?.videoDuration);
     // 1080p 的时长上限更低（minimax-h3 只有 10 秒），这里的上限要和后端 GRSAI_VIDEO_SPECS 一致
@@ -32580,11 +32595,11 @@ function hideImageRefConfirmPanel(result){
    节点那边在 buildSmartSettings 里按模型过滤（auto / 9:21 / nano-banana-2 极端比例），
    这里复刻同一份判断，保证「agent 能选的比例 = 节点能选的比例」。
    🚨 任何一边改了比例表，另一边必须同步。 */
-function agentRatioOptions(model){
-    const m = String(model || '');
-    const auto = (typeof isNanoBananaAutoRatioModel === 'function') && isNanoBananaAutoRatioModel(m);
-    const nb2 = ((typeof isNanoBanana2SeriesModel === 'function') && isNanoBanana2SeriesModel(m))
-        || ((typeof isNanoBanana3Model === 'function') && isNanoBanana3Model(m));
+function agentRatioOptions(model, providerId){
+    const m = String(smartRuleModel(model, providerId) || '');
+    const auto = (typeof isNanoBananaAutoRatioModel === 'function') && isNanoBananaAutoRatioModel(m, providerId);
+    const nb2 = ((typeof isNanoBanana2SeriesModel === 'function') && isNanoBanana2SeriesModel(m, providerId))
+        || ((typeof isNanoBanana3Model === 'function') && isNanoBanana3Model(m, providerId));
     const list = [
         ['square','1:1','正方形'], ['portrait','2:3','竖图'], ['landscape','3:2','横图'],
         ['portrait43','3:4','竖图'], ['landscape43','4:3','横图'],
@@ -32723,7 +32738,7 @@ function agentSyncParamsPanel(){
        用 dataset.opts 记一份签名，只在列表真变了时才重建 DOM（避免每次同步都重绘、闪一下）。 */
     const _grid = document.getElementById('agentRatioGrid');
     if(_grid){
-        const opts = agentRatioOptions(agentState.genModel);
+        const opts = agentRatioOptions(agentState.genModel, agentState.genProvider);
         const want = opts.map(o => o[0]).join(',');
         if(_grid.dataset.opts !== want){
             _grid.dataset.opts = want;
@@ -34492,7 +34507,7 @@ function agentOrchestrationContext(){
                以前这里只说「有的不支持 4K」，模型于是照 4K 出，4096×4096 必然被上游拒。
                现在逐个模型标上限，它才有可能自己先选 2K。 */
             const modelText = models.length
-                ? models.map(m => isGptImageAutoSizeModel(m)
+                ? models.map(m => isGptImageAutoSizeModel(m, p.id)
                     ? `${m}（总像素≈${Math.round(GPT_IMAGE2_MAX_PIXELS / 10000)}万封顶；4K 档 1:1=2880×2880、16:9=3840×2160 —— **直接填 resolution="4k" 就行**，别自己换算成 4096）`
                     : m).join(' / ')
                 : '（无模型）';
@@ -36786,7 +36801,7 @@ function agentFindEmptyPosition(count=1, options={}){
 function agentPendingBoxSize(count, options={}){
     // 用 Agent 的比例设置算出请求尺寸
     /* 与出图 payload 同源：有官方尺寸表的模型（gpt-image / nano-banana / gemini）按官方表算占位比例。 */
-    const ratioSize = officialImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k', agentState.genModel) || apiImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k') || '1024x1024';
+    const ratioSize = officialImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k', agentState.genModel, '', agentState.genProvider) || apiImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k') || '1024x1024';
     const parsed = parseSizeValue(ratioSize);
     const requestSize = parsed ? {w:Number(parsed.width) || 1024, h:Number(parsed.height) || 1024} : {w:1024, h:1024};
     // Agent 始终用选中比例计算占位尺寸，不使用参考图尺寸。
@@ -37196,7 +37211,7 @@ async function runAgentGenerations(assistantMsg, userMsg){
     const genModel = models.includes(agentState.genModel) ? agentState.genModel : (models[0] || '');
     agentState.genProvider = providerId;
     agentState.genModel = genModel;
-    const size = officialImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k', agentState.genModel) || apiImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k') || '1024x1024';
+    const size = officialImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k', agentState.genModel, '', agentState.genProvider) || apiImageSize(agentState.genRatio || 'square', agentState.genResolution || '1k') || '1024x1024';
     const lastResults = agentLastResults();
     const currentAttach = (userMsg?.images || []).filter(i => i?.url);
     const attachRefs = currentAttach.length ? currentAttach : agentLastUserAttachments();
@@ -37362,12 +37377,12 @@ async function runAgentGenerations(assistantMsg, userMsg){
             /* 🚨 gpt-image-2 家族**先查官方尺寸表**（2026-10-21）：
                它们的 4K 规格是 2880×2880 而不是通用的 4096×4096，3:2/4:3 的 2K、4K 取值也和通用表不同。
                查得到就用官方值；查不到（普通模型）再走通用表 + 护栏。 */
-            const _famSize = officialImageSize(_genRatio, _genRes, genModel);
+            const _famSize = officialImageSize(_genRatio, _genRes, genModel, '', genProviderId);
             let genSize = _famSize || apiImageSize(_genRatio, _genRes) || size;
             /* 出图前先过尺寸护栏：模型吃不下这个尺寸就直接压到合规，别等上游 400。
                压过就记 gen.sizeNote，卡片上会写清楚「已自动改成多少」——
                🚨 不许静默改：老板要能看见「为什么最终出的图比我说的小」。 */
-            const _sizeGuard = agentGuardGenSize(genSize, genModel);
+            const _sizeGuard = agentGuardGenSize(genSize, genModel, genProviderId);
             if(_sizeGuard.size && _sizeGuard.size !== genSize){
                 genSize = _sizeGuard.size;
                 gen.sizeNote = _sizeGuard.note;
@@ -37377,7 +37392,7 @@ async function runAgentGenerations(assistantMsg, userMsg){
             /* 「我选了 4K，为什么出 2880？」—— 这家族的 4K 按**总像素约 829 万**封顶，
                1:1 / 4:3 / 3:2 的 4K 长边都到不了 3840。这种反直觉的情况必须解释一次，
                否则老板会以为是系统偷偷降了画质（2026-10-21 老板就是为这个来问的）。 */
-            if(!gen.sizeNote && _famSize && _famSize !== 'auto' && isGptImageAutoSizeModel(genModel) && String(_genRes).toLowerCase() === '4k'){
+            if(!gen.sizeNote && _famSize && _famSize !== 'auto' && isGptImageAutoSizeModel(genModel, genProviderId) && String(_genRes).toLowerCase() === '4k'){
                 const _fp = _famSize.split('x').map(Number);
                 if(_fp[0] && _fp[1] && Math.max(_fp[0], _fp[1]) < GPT_IMAGE2_MAX_EDGE){
                     gen.sizeNote = `${genModel} 的 4K 规格就是 ${_fp[0]}×${_fp[1]}（该系列按总像素约 ${Math.round(GPT_IMAGE2_MAX_PIXELS / 10000)} 万封顶），已经是它能给的最大档`;
