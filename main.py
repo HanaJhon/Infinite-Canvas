@@ -1779,6 +1779,7 @@ def normalize_provider(item):
         "video_models": video_models,
         "model_names": normalize_model_name_map(item.get("model_names")),
         "model_protocols": normalize_model_protocols(item.get("model_protocols")),
+        "model_map": normalize_model_map(item.get("model_map")),
         "ms_loras": normalize_ms_loras(item.get("ms_loras") or []),
         "ms_defaults_version": int(item.get("ms_defaults_version") or 0),
         "rh_apps": normalize_runninghub_entries(item.get("rh_apps") or [], "app"),
@@ -1803,8 +1804,7 @@ def load_api_providers():
 def save_api_providers(providers):
     os.makedirs(DATA_DIR, exist_ok=True)
     with GLOBAL_CONFIG_LOCK:
-        with open(API_PROVIDERS_FILE, "w", encoding="utf-8") as f:
-            json.dump(providers, f, ensure_ascii=False, indent=2)
+        _atomic_write_json(API_PROVIDERS_FILE, providers, indent=2)
 
 def default_runninghub_static_provider():
     return {
@@ -4640,6 +4640,7 @@ class ApiProviderPayload(BaseModel):
     video_models: List[str] = []
     model_names: Dict[str, str] = {}
     model_protocols: Dict[str, str] = {}
+    model_map: Optional[Dict[str, str]] = None
     ms_loras: List[Dict[str, Any]] = []
     ms_defaults_version: int = 0
     rh_apps: List[Dict[str, Any]] = []
@@ -6592,6 +6593,25 @@ def normalize_model_protocols(value):
                 out[name] = proto
     return out
 
+def normalize_model_map(value):
+    """规整每通道模型映射 {原始模型名: 上游目标模型名}；空/非法条目丢弃，缺字段按空表。"""
+    out = {}
+    if not isinstance(value, dict):
+        return out
+    for raw_model, raw_target in value.items():
+        raw_model_s = str(raw_model or "")
+        raw_target_s = str(raw_target or "")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_model_s + raw_target_s):
+            continue
+        model = raw_model_s.strip()
+        target = raw_target_s.strip()
+        if not model or not target:
+            continue
+        if len(model) > 240 or len(target) > 240:
+            continue
+        out[model] = target
+    return out
+
 def normalize_model_name_map(value):
     """规整 {模型ID: 展示名}，只保存真正有意义的显示标签。"""
     normalized = {}
@@ -6615,6 +6635,20 @@ def effective_protocol(provider, model=""):
         if val in PER_MODEL_PROTOCOL_OPTIONS:
             return val
     return base
+
+def resolve_provider_model(provider, model):
+    """仅用于构造上游请求：按当前通道的 model_map 映射逻辑模型名；未命中/旧配置原样返回。"""
+    raw = str(model or "").strip()
+    mapping = normalize_model_map((provider or {}).get("model_map"))
+    if raw and raw in mapping:
+        return mapping[raw]
+    return model if model is not None else ""
+
+def _modelscope_provider_for_mapping():
+    try:
+        return get_api_provider_exact("modelscope")
+    except Exception:
+        return {}
 
 def is_apimart_provider(provider):
     base_url = str((provider or {}).get("base_url") or "").lower()
@@ -6730,7 +6764,7 @@ async def generate_tudou_async_image(prompt, size, quality, model, reference_ima
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider.get('id') or '土豆'} 未配置 Base URL")
     body = {
-        "model": "gpt-image-2-all",
+        "model": resolve_provider_model(provider, "gpt-image-2-all"),
         "prompt": str(prompt or "").strip(),
         "size": tudou_async_size(size, aspect_ratio),
         "resolution": tudou_async_resolution(model, resolution, size),
@@ -9719,6 +9753,7 @@ async def translate_skill_summaries(items):
                         "（在 API 设置里填一个平台的 Key 与对话模型即可自动翻译）"}
     try:
         chat_base, chat_hdrs, model = resolve_chat_provider(provider["id"], "", "")
+        upstream_model = resolve_provider_model(provider, model)
     except Exception as exc:
         return {"ok": False, "items": {}, "translated": 0, "note": f"翻译通道不可用：{exc}"}
 
@@ -9727,7 +9762,7 @@ async def translate_skill_summaries(items):
         batch = pending[start:start + SKILL_I18N_BATCH]
         allowed = {skill_id for skill_id, _ in batch}
         body = {
-            "model": model,
+            "model": upstream_model,
             "temperature": 0,
             "messages": [
                 {"role": "system", "content": SKILL_I18N_SYSTEM_PROMPT},
@@ -10219,13 +10254,14 @@ async def llm_summarize(text, payload):
     """用当前对话模型把一段对话压缩成摘要；失败则回退到要点摘录。"""
     try:
         chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, getattr(payload, "ms_model", ""))
+        upstream_model = resolve_provider_model(get_api_provider(payload.provider), model)
         sys_p = ("你是一个对话压缩器。请把下面的多轮对话压缩成一份简洁但信息完整的摘要，"
                  "必须保留：用户的核心需求与偏好、已做出的决定、关键数值/代码/路径/ID、未完成的任务、"
                  "以及任何对方要求你记住的事实。不要编造对话中没有的内容，不要使用 Markdown 标题。"
                  "只输出摘要正文。")
         messages = [{"role": "system", "content": sys_p}, {"role": "user", "content": text}]
         async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
-            r = await client.post(f"{chat_base}/chat/completions", headers=chat_hdrs, json={"model": model, "messages": messages})
+            r = await client.post(f"{chat_base}/chat/completions", headers=chat_hdrs, json={"model": upstream_model, "messages": messages})
             r.raise_for_status()
             return text_from_chat_response(r.json()).strip() or _fallback_summary(text)
     except Exception as e:
@@ -15787,7 +15823,7 @@ async def generate_modelscope_provider_image(prompt, size, model, reference_imag
         "X-ModelScope-Async-Mode": "true",
     }
     payload = {
-        "model": selected_model(model, "Tongyi-MAI/Z-Image-Turbo"),
+        "model": resolve_provider_model(provider, selected_model(model, "Tongyi-MAI/Z-Image-Turbo")),
         "prompt": prompt.strip(),
     }
     if width and height:
@@ -15867,7 +15903,7 @@ def gemini_reference_part(ref, max_size=1536):
 
 async def generate_gemini_provider_image(prompt, size, model, reference_images=None, provider=None):
     model_name = gemini_model_name(model)
-    endpoint = gemini_endpoint_url(provider, model_name)
+    endpoint = gemini_endpoint_url(provider, resolve_provider_model(provider, model_name))
     parts = [{"text": prompt.strip()}]
     _refs = (reference_images or [])[:ONLINE_IMAGE_REFERENCE_MAX]
     _max_sz = ref_image_max_size(len(_refs))
@@ -15903,7 +15939,7 @@ async def generate_volcengine_provider_image(prompt, size, model, reference_imag
     endpoint = volcengine_endpoint_url(provider)
     size = normalize_volcengine_size(size, model)
     body = {
-        "model": model,
+        "model": resolve_provider_model(provider, model),
         "prompt": prompt,
         "size": size,
         "response_format": "url",
@@ -17341,11 +17377,13 @@ async def generate_runninghub_entry_image(prompt, size, model, reference_images,
         raise HTTPException(status_code=504, detail=f"RunningHub 任务超时：{last_payload}")
 
 async def generate_runninghub_provider_image(prompt, size, model, reference_images=None, provider=None):
-    entry = runninghub_entry_config_from_model(provider, model)
+    # app:/workflow: 伪模型是通道内部入口 id，不做别名映射；普通模型再按 model_map 映射。
+    upstream_model = model if str(model or "").strip().lower().startswith(("app:", "workflow:")) else resolve_provider_model(provider, model)
+    entry = runninghub_entry_config_from_model(provider, upstream_model)
     if entry:
         return await generate_runninghub_entry_image(prompt, size, model, reference_images, provider, entry)
-    model_def = await runninghub_model_definition(provider, model)
-    endpoint = runninghub_task_endpoint(provider, model_def.get("endpoint") or model)
+    model_def = await runninghub_model_definition(provider, upstream_model)
+    endpoint = runninghub_task_endpoint(provider, model_def.get("endpoint") or upstream_model)
     params = model_def.get("params") if isinstance(model_def.get("params"), list) else []
     aspect = runninghub_aspect_from_size(size, "1:1")
     resolution = runninghub_resolution_from_size(size, "2k")
@@ -17414,8 +17452,9 @@ async def wait_for_runninghub_openapi_task(client, provider, task_id, output_kin
     raise HTTPException(status_code=504, detail=f"RunningHub 任务超时：{last_payload or task_id}")
 
 async def generate_runninghub_video(payload, provider):
-    model_def = await runninghub_model_definition(provider, payload.model)
-    endpoint = runninghub_task_endpoint(provider, model_def.get("endpoint") or payload.model)
+    upstream_model = payload.model if str(payload.model or "").strip().lower().startswith(("app:", "workflow:")) else resolve_provider_model(provider, payload.model)
+    model_def = await runninghub_model_definition(provider, upstream_model)
+    endpoint = runninghub_task_endpoint(provider, model_def.get("endpoint") or upstream_model)
     image_to_video = runninghub_is_image_to_video(payload.model) or runninghub_is_image_to_video(model_def.get("endpoint")) or runninghub_is_image_to_video(endpoint)
     params = model_def.get("params") if isinstance(model_def.get("params"), list) else []
     body = {"prompt": str(payload.prompt or "")}
@@ -17533,6 +17572,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
         return await generate_tudou_grok_image(prompt, size, model, reference_images, provider, aspect_ratio)
     is_gpt2 = is_gpt_image_2_model(model)
     is_apimart = is_apimart_provider(provider)
+    upstream_model = resolve_provider_model(provider, model)
     # 不对 GPT 尺寸做任何缩小/拦截：用户选什么尺寸就原样发给上游；
     # 若超过 GPT 的最大像素限制被上游拒绝，再由 friendly_image_error_detail 给出友好的像素上限提示。
     quality = str(quality or "").strip().lower()
@@ -17562,7 +17602,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
             return "image" if index == 0 else "image[]"
 
         async def post_openai_edits(edit_files=None):
-            data = {"model": model, "prompt": prompt, "size": size}
+            data = {"model": upstream_model, "prompt": prompt, "size": size}
             if quality:
                 data["quality"] = quality
             if output_format:
@@ -17580,7 +17620,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
         if is_grsai_nano and (is_grsai_nano_model_name(model) or not mask_refs):
             _grsai_refs = image_refs[:ONLINE_IMAGE_REFERENCE_MAX]
             body = {
-                "model": model,
+                "model": upstream_model,
                 "prompt": prompt,
                 "images": [reference_to_data_url(ref, max_size=ref_image_max_size(len(_grsai_refs))) for ref in _grsai_refs],
                 "aspectRatio": (grsai_gpt_aspect_ratio(aspect_ratio, size, model)
@@ -17647,7 +17687,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 return extract_image(_grsai_raw), _grsai_raw
         elif image_request_mode == "openai-video-proxy":
             body = {
-                "model": model,
+                "model": upstream_model,
                 "prompt": prompt,
                 "aspect_ratio": runninghub_aspect_from_size(size, "1:1"),
             }
@@ -17708,7 +17748,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 if image_url:
                     content.append({"type": "input_image", "image_url": image_url})
             body = {
-                "model": model,
+                "model": upstream_model,
                 "input": [{"role": "user", "content": content}],
                 "tools": [tool],
                 "tool_choice": {"type": "image_generation"},
@@ -17726,14 +17766,14 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
             if image_refs:
                 _ojson_refs = image_refs[:ONLINE_IMAGE_REFERENCE_MAX]
                 extra_body["image"] = [reference_to_data_url(ref, max_size=ref_image_max_size(len(_ojson_refs))) for ref in _ojson_refs]
-            body = {"model": model, "prompt": prompt, "size": size, "extra_body": extra_body}
+            body = {"model": upstream_model, "prompt": prompt, "size": size, "extra_body": extra_body}
             response = await client.post(gen_url, headers=api_headers(provider=provider, model=model), json=body)
         elif is_apimart:
             apimart_size, resolution = apimart_size_resolution(size)
             # APIMart 的 GPT-Image-2 图生图仍走 /images/generations，
             # 通过 image_urls 传参考图，不使用 OpenAI multipart /images/edits。
             body = {
-                "model": model,
+                "model": upstream_model,
                 "prompt": prompt,
                 "n": 1,
                 "size": apimart_size,
@@ -17747,7 +17787,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 body["image_urls"] = [reference_to_data_url(ref, max_size=ref_image_max_size(len(_apimart_refs))) for ref in _apimart_refs]
             response = await client.post(gen_url, headers=api_headers(provider=provider, model=model), json=body)
         elif is_gpt2 and not image_refs and not mask_refs:
-            body = {"model": model, "prompt": prompt, "size": size}
+            body = {"model": upstream_model, "prompt": prompt, "size": size}
             if quality:
                 body["quality"] = quality
             if output_format:
@@ -17828,7 +17868,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                 _fallback_refs = image_refs[:ONLINE_IMAGE_REFERENCE_MAX]
                 image_payload = [reference_to_data_url(ref, max_size=ref_image_max_size(len(_fallback_refs))) for ref in _fallback_refs]
                 body = {
-                    "model": model, "prompt": prompt, "size": size,
+                    "model": upstream_model, "prompt": prompt, "size": size,
                     "response_format": "url", "n": 1,
                     "image": image_payload,
                 }
@@ -17842,7 +17882,7 @@ async def generate_ai_image(prompt, size, quality, model, reference_images=None,
                         detail=_friendly or f"编辑接口 /images/edits 调用失败，且该平台不支持 /images/generations：{edit_failed_text[:300] or edit_failed_status}"
                     )
         else:
-            body = {"model": model, "prompt": prompt, "size": size, "response_format": "url", "n": 1}
+            body = {"model": upstream_model, "prompt": prompt, "size": size, "response_format": "url", "n": 1}
             if output_format:
                 body["output_format"] = output_format
             if quality:
@@ -18043,6 +18083,7 @@ async def decide_chat_agent_action(payload, conversation, refs):
         fallback["router_model"] = selected_model(payload.model, (provider_cfg.get("chat_models") or GEMINI_CLI_DEFAULT_CHAT_MODELS)[0])
         return fallback
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
+    upstream_model = resolve_provider_model(provider_cfg, model)
     history = conversation["messages"][-MAX_HISTORY_MESSAGES:]
     custom_system_prompt = str(getattr(payload, "system_prompt", "") or "").strip()
     system = (
@@ -18072,7 +18113,7 @@ async def decide_chat_agent_action(payload, conversation, refs):
     try:
         async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
             req_body = apply_reasoning_effort(
-                {"model": model, "messages": upstream_messages},
+                {"model": upstream_model, "messages": upstream_messages},
                 getattr(payload, "reasoning_effort", ""),
             )
             if is_apimart_provider(provider_cfg):
@@ -18273,6 +18314,7 @@ async def build_chat_text_reply_with_tools(payload, conversation, provider_cfg, 
     没有回调时行为和以前完全一致。
     """
     level = load_codex_permission()
+    upstream_model = resolve_provider_model(provider_cfg, model)
     tools = agent_tool_schemas(level) + agent_always_on_tool_schemas()
     # 🚨 开了工具的会话同样要自动压缩：否则历史上限只剩 MAX_HISTORY_MESSAGES 条，
     # 而工具结果动辄上万字符，长会话必然撞窗口被 400。
@@ -18306,7 +18348,7 @@ async def build_chat_text_reply_with_tools(payload, conversation, provider_cfg, 
                                "说清哪些有依据、哪些查不到，不要再要求调用工具。",
                 })
             req_body = apply_reasoning_effort(
-                {"model": model, "messages": upstream_messages},
+                {"model": upstream_model, "messages": upstream_messages},
                 getattr(payload, "reasoning_effort", ""),
             )
             use_stream = stream_ok
@@ -18441,6 +18483,7 @@ async def build_chat_text_reply(payload, conversation, user_id=None, on_event=No
             "raw": raw,
         }
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
+    upstream_model = resolve_provider_model(provider_cfg, model)
     is_apimart = is_apimart_provider(provider_cfg)
     tool_settings = load_agent_tools_settings()
     if tool_settings.get("enabled"):
@@ -18462,7 +18505,7 @@ async def build_chat_text_reply(payload, conversation, user_id=None, on_event=No
         try:
             async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
                 req_body = apply_reasoning_effort(
-                    {"model": model, "messages": upstream_messages},
+                    {"model": upstream_model, "messages": upstream_messages},
                     getattr(payload, "reasoning_effort", ""),
                 )
                 if use_stream:
@@ -20535,6 +20578,7 @@ async def _skill_zip_repair_markdown(text, issues, context_text=""):
         return None, "", "未配置可用的对话模型，无法自动修复（请在 API 设置里配置带 Key 的对话模型）"
     try:
         chat_base, chat_hdrs, model = resolve_chat_provider(provider["id"], "", "")
+        upstream_model = resolve_provider_model(provider, model)
     except Exception as exc:
         return None, "", f"对话通道不可用：{exc}"
     parts = []
@@ -20544,7 +20588,7 @@ async def _skill_zip_repair_markdown(text, issues, context_text=""):
         parts.append("【压缩包内的文本材料】\n" + str(context_text)[:60000])
     parts.append("【检测到的问题】\n" + "\n".join(f"- {x}" for x in (issues or [])))
     body = {
-        "model": model,
+        "model": upstream_model,
         "temperature": 0,
         "messages": [
             {"role": "system", "content": SKILL_ZIP_REPAIR_SYSTEM_PROMPT},
@@ -21154,7 +21198,17 @@ async def save_providers(payload: List[ApiProviderPayload]):
     # 收集每个 item 的 primary 字段
     raw_primary_flags = [bool(getattr(item, "primary", False)) for item in payload]
     for item in payload:
-        provider = normalize_provider(item.dict(exclude={"api_key"}))
+        _item_data = item.dict(exclude={"api_key"})
+        if _item_data.get("model_map") is None:
+            # 旧前端/旧调用方未传 model_map：沿用已保存通道的映射，避免保存时抹掉；显式 {} 才清空。
+            _existing_map = {}
+            try:
+                _want_id = str(_item_data.get("id") or "").strip().lower()
+                _existing_map = next((p.get("model_map") or {} for p in load_api_providers() if p.get("id") == _want_id), {})
+            except Exception:
+                _existing_map = {}
+            _item_data["model_map"] = _existing_map
+        provider = normalize_provider(_item_data)
         if provider["id"] == "runninghub":
             provider = preserve_runninghub_hidden_overrides(provider)
             prune_runninghub_workflow_store_for_provider(provider)
@@ -23600,10 +23654,11 @@ async def wait_for_agnes_video_task(client, provider, video_id, model):
 
 async def generate_agnes_video(client, payload, provider, base_url, requested_model):
     model = selected_model(requested_model, "agnes-video-v2.0")
+    upstream_model = resolve_provider_model(provider, model)
     width, height = agnes_video_dimensions(payload.aspect_ratio, payload.resolution)
     num_frames, frame_rate = agnes_video_frame_count(payload.duration, 24)
     body = {
-        "model": model,
+        "model": upstream_model,
         "prompt": str(payload.prompt or ""),
         "width": width,
         "height": height,
@@ -23760,7 +23815,7 @@ async def generate_grsai_video(client, payload, provider, base_url, requested_mo
     high = min(high, spec.get("duration_by_resolution", {}).get(resolution, high))
     duration = max(low, min(high, int(payload.duration or low)))
     body = {
-        "model": requested_model,
+        "model": resolve_provider_model(provider, requested_model),
         "prompt": str(payload.prompt or ""),
         "aspectRatio": grsai_video_aspect(spec, payload.aspect_ratio, payload.size),
         "resolution": resolution,
@@ -23872,7 +23927,7 @@ async def generate_lingjing_openai_video(client, payload, provider, base_url, re
     """灵境 API OpenAI 视频格式：POST /v1/videos，参考图走 multipart input_reference。"""
     submit_url = f"{base_url}/v1/videos"
     data = {
-        "model": lingjing_openai_video_model(selected_model(requested_model, "veo_3_1-fast")),
+        "model": resolve_provider_model(provider, lingjing_openai_video_model(selected_model(requested_model, "veo_3_1-fast"))),
         "prompt": str(payload.prompt or ""),
         "seconds": yuli_video_seconds(payload.duration),
         "size": yuli_openai_size(payload.aspect_ratio or payload.size),
@@ -23909,7 +23964,7 @@ async def generate_yuli_openai_video(client, payload, provider, base_url, reques
     """玉玉API veo3.1 走 OpenAI multipart 格式 /v1/videos，支持 seconds 时长控制。"""
     submit_url = f"{base_url}/v1/videos"
     data = {
-        "model": yuli_openai_model_name(requested_model),
+        "model": resolve_provider_model(provider, yuli_openai_model_name(requested_model)),
         "prompt": str(payload.prompt or ""),
         "seconds": yuli_video_seconds(payload.duration),
         "size": yuli_openai_size(payload.aspect_ratio),
@@ -23991,8 +24046,9 @@ async def generate_tudou_grok_image(prompt, size, model, reference_images, provi
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         if is_edit:
             edit_model = model if "edit" in model.lower() else "grok-imagine-image-edit"
+            upstream_edit_model = resolve_provider_model(provider, edit_model)
             parts = [(key, (None, str(value))) for key, value in {
-                "model": edit_model,
+                "model": upstream_edit_model,
                 "prompt": str(prompt or ""),
                 "n": "1",
                 "size": "1024x1024",
@@ -24019,7 +24075,7 @@ async def generate_tudou_grok_image(prompt, size, model, reference_images, provi
             response = await client.post(
                 tudou_api_endpoint(base_url, "/images/generations"),
                 headers=api_headers(json_body=True, provider=provider, model=model),
-                json={"model": model, "prompt": str(prompt or ""), "n": 1, "size": tudou_grok_image_size(size, aspect_ratio), "response_format": "url"},
+                json={"model": resolve_provider_model(provider, model), "prompt": str(prompt or ""), "n": 1, "size": tudou_grok_image_size(size, aspect_ratio), "response_format": "url"},
             )
         response.raise_for_status()
         try:
@@ -24127,8 +24183,9 @@ async def tudou_wait_video_task(client, provider, base_url, task_id):
 async def generate_tudou_video(client, payload, provider, base_url, requested_model):
     family = tudou_video_family(requested_model)
     model = selected_model(requested_model, requested_model)
+    upstream_model = resolve_provider_model(provider, model)
     aspect = tudou_video_aspect(payload.aspect_ratio or payload.size)
-    body = {"model": model, "prompt": str(payload.prompt or "")}
+    body = {"model": upstream_model, "prompt": str(payload.prompt or "")}
     if family == "sora2":
         body.update(duration=tudou_snap_choice(payload.duration, (4, 8, 12), 8), aspect_ratio=aspect, generate_audio=bool(payload.generate_audio))
         images = await tudou_public_image_urls(payload.images, 1)
@@ -24229,8 +24286,9 @@ async def download_tudou_grok_video_content(client, provider, base_url, task_id)
 
 async def generate_tudou_grok_video(client, payload, provider, base_url, requested_model):
     model = selected_model(requested_model, "grok-imagine-video")
+    upstream_model = resolve_provider_model(provider, model)
     parts = [(key, (None, str(value))) for key, value in {
-        "model": model, "prompt": str(payload.prompt or ""), "seconds": tudou_grok_video_seconds(payload.duration),
+        "model": upstream_model, "prompt": str(payload.prompt or ""), "seconds": tudou_grok_video_seconds(payload.duration),
         "size": tudou_grok_video_size(payload.aspect_ratio or payload.size, payload.resolution),
         "resolution_name": "480p" if str(payload.resolution or "").lower() == "480p" else "720p", "preset": "custom",
     }.items()]
@@ -24425,7 +24483,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                     model = apimart_model
                     body = {
                         "prompt": payload.prompt,
-                        "model": model,
+                        "model": resolve_provider_model(provider, model),
                         "duration": apimart_veo31_duration(payload.duration),
                         "aspect_ratio": apimart_veo31_aspect(payload.aspect_ratio),
                         "resolution": apimart_veo31_resolution(payload.resolution),
@@ -24445,7 +24503,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                     model = selected_model(payload.model, "doubao-seedance-2.0")
                     body = {
                         "prompt": payload.prompt,
-                        "model": model,
+                        "model": resolve_provider_model(provider, model),
                         "duration": apimart_video_duration(payload.duration),
                         "size": apimart_video_size(payload.aspect_ratio or payload.size),
                         # MiniMax-H3 只认 2K / 768P，通用的 480p 默认值会被它拒绝
@@ -24493,7 +24551,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                     text = str(payload.prompt or "").strip()
                     volc_model = selected_model(payload.model, "doubao-seedance-2-0-fast-260128")
                     body = {
-                        "model": volc_model,
+                        "model": resolve_provider_model(provider, volc_model),
                         "content": [
                             {
                                 "type": "text",
@@ -24605,7 +24663,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                     # 纯英文原样传递（避免增强改写时引入人物等触发安全过滤的描述）。
                     needs_enhance = any(ord(ch) > 127 for ch in prompt_text)
                     body = {
-                        "model": selected_model(payload.model, "veo3.1-fast"),
+                        "model": resolve_provider_model(provider, selected_model(payload.model, "veo3.1-fast")),
                         "prompt": prompt_text,
                         "enhance_prompt": needs_enhance,
                     }
@@ -24625,7 +24683,7 @@ async def canvas_video(payload: CanvasVideoRequest):
                             image_payload.append(reference_to_data_url(ref.dict(), max_size=_veo3_max))
                     body = {
                         "prompt": payload.prompt,
-                        "model": selected_model(payload.model, "veo3-fast"),
+                        "model": resolve_provider_model(provider, selected_model(payload.model, "veo3-fast")),
                         "duration": payload.duration,
                         "watermark": payload.watermark,
                     }
@@ -24790,6 +24848,7 @@ async def canvas_llm_stream(task_id: str, payload: CanvasLLMRequest):
                 pass
         return result
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
+    upstream_model = resolve_provider_model(get_api_provider(payload.provider) if payload.provider not in ("modelscope",) else {}, model)
     _llm_provider = get_api_provider(payload.provider) if payload.provider not in ("modelscope",) else {}
     _is_apimart = is_apimart_provider(_llm_provider)
     # APIMart 不支持流式，回退
@@ -24836,7 +24895,7 @@ async def canvas_llm_stream(task_id: str, payload: CanvasLLMRequest):
     try:
         async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
             req_body = apply_reasoning_effort(
-                {"model": model, "messages": upstream_messages, "stream": True},
+                {"model": upstream_model, "messages": upstream_messages, "stream": True},
                 getattr(payload, "reasoning_effort", ""),
             )
             async with client.stream("POST", f"{chat_base}/chat/completions", headers=chat_hdrs, json=req_body) as response:
@@ -24914,6 +24973,7 @@ async def canvas_llm(payload: CanvasLLMRequest, task_id: str = ""):
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
     # 判断协议：APIMart 异步 vs 标准 OpenAI
     _llm_provider = get_api_provider(payload.provider) if payload.provider not in ("modelscope",) else {}
+    upstream_model = resolve_provider_model(_llm_provider, model)
     _is_apimart = is_apimart_provider(_llm_provider)
     system_prompt = (payload.system_prompt or "").strip()
     # 用户画像排最前面（第 12 条：跨画布、跨对话的前置记忆）
@@ -24985,7 +25045,7 @@ async def canvas_llm(payload: CanvasLLMRequest, task_id: str = ""):
             await _agent_trace(task_id, {"phase": "thinking", "round": round_index + 1,
                                          "text": f"第 {round_index + 1} 轮推理中…"})
             req_body = apply_reasoning_effort(
-                {"model": model, "messages": upstream_messages},
+                {"model": upstream_model, "messages": upstream_messages},
                 getattr(payload, "reasoning_effort", ""),
             )
             if _is_apimart:
@@ -26649,6 +26709,7 @@ async def caption_image_with_provider(abs_path, prompt, provider_id, model, ms_m
         text, _raw = await gemini_cli_chat_text(payload, [])
         return text, resolved_model
     chat_base, chat_hdrs, resolved_model = resolve_chat_provider(provider_id, model, ms_model)
+    upstream_resolved_model = resolve_provider_model(llm_provider, resolved_model)
     is_apimart = is_apimart_provider(llm_provider)
     prompt_text = (prompt or "描述图片").strip() or "描述图片"
     data_url = image_path_to_data_url(abs_path, max_size=1024)
@@ -26662,7 +26723,7 @@ async def caption_image_with_provider(abs_path, prompt, provider_id, model, ms_m
     raw = None
     try:
         async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
-            req_body = {"model": resolved_model, "messages": messages}
+            req_body = {"model": upstream_resolved_model, "messages": messages}
             if is_apimart:
                 req_body["stream"] = False
             response = await client.post(
@@ -27165,6 +27226,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
             return {"conversation": conversation, "message": assistant_message}
         chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
         _conv_provider = get_api_provider(payload.provider) if payload.provider not in ("modelscope",) else {}
+        upstream_model = resolve_provider_model(_conv_provider, model)
         _conv_is_apimart = is_apimart_provider(_conv_provider)
         history = conversation["messages"][-MAX_HISTORY_MESSAGES:]
         upstream_messages = [{"role": "system", "content": chat_system_prompt(payload)}]
@@ -27174,7 +27236,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
                 upstream_messages.append(msg)
         try:
             async with httpx.AsyncClient(timeout=AI_REQUEST_TIMEOUT) as client:
-                conv_req_body = {"model": model, "messages": upstream_messages}
+                conv_req_body = {"model": upstream_model, "messages": upstream_messages}
                 if _conv_is_apimart:
                     conv_req_body["stream"] = False
                 response = await client.post(
@@ -27589,6 +27651,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
 
     chat_base, chat_hdrs, model = resolve_chat_provider(payload.provider, payload.model, payload.ms_model)
     _stream_provider = get_api_provider(payload.provider) if payload.provider not in ("modelscope",) else {}
+    upstream_model = resolve_provider_model(_stream_provider, model)
     history = conversation["messages"][-MAX_HISTORY_MESSAGES:]
     upstream_messages = [{"role": "system", "content": chat_system_prompt(payload)}]
     for item in history:
@@ -27606,7 +27669,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
                     "POST",
                     f"{chat_base}/chat/completions",
                     headers=chat_hdrs,
-                    json={"model": model, "messages": upstream_messages, "stream": True},
+                    json={"model": upstream_model, "messages": upstream_messages, "stream": True},
                 ) as response:
                     if response.status_code >= 400:
                         detail = await response.aread()
@@ -27807,8 +27870,9 @@ async def generate_angle_cloud(req: CloudGenRequest):
         "X-ModelScope-Async-Mode": "true"
     }
     model = selected_model(req.model, "Qwen/Qwen-Image-Edit-2511")
+    _ms_provider = _modelscope_provider_for_mapping()
     payload = {
-        "model": model,
+        "model": resolve_provider_model(_ms_provider, model),
         "prompt": req.prompt.strip(),
         "image_url": [modelscope_image_url(url, max_size=ref_image_max_size(len(req.image_urls))) for url in req.image_urls]
     }
@@ -27900,7 +27964,7 @@ async def generate_cloud(req: CloudGenRequest):
         "Content-Type": "application/json",
     }
     payload = {
-        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "model": resolve_provider_model(_modelscope_provider_for_mapping(), "Tongyi-MAI/Z-Image-Turbo"),
         "prompt": req.prompt.strip(),
         "size": modelscope_size(req.resolution),
         "n": 1
@@ -27990,7 +28054,7 @@ async def ms_generate(req: MsGenerateRequest):
         "X-ModelScope-Async-Mode": "true"
     }
     payload = {
-        "model": req.model,
+        "model": resolve_provider_model(_modelscope_provider_for_mapping(), req.model),
         "prompt": req.prompt.strip(),
     }
     if req.width and req.height:
