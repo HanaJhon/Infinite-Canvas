@@ -183,6 +183,12 @@
         "api.tagLlmModels": { zh: "LLM模型", en: "LLM Models" },
         "api.tagSeedance": { zh: "Seedance", en: "Seedance" },
         "api.tagAliyunBinding": { zh: "需绑定阿里云", en: "Requires Aliyun binding" },
-        "api.tagGptImage2": { zh: "GPT image 2模型", en: "GPT image 2 Models" }
+        "api.tagGptImage2": { zh: "GPT image 2模型", en: "GPT image 2 Models" },
+        "api.modelMapTitle": { zh: "模型映射", en: "Model Mapping" },
+        "api.modelMapDesc": { zh: "仅发往上游时替换模型名；页面展示、历史记录与积分计费仍按原模型名。", en: "Replace model names only when sending upstream; UI, history and credits still use the original model name." },
+        "api.modelMapAdd": { zh: "新增映射", en: "Add Mapping" },
+        "api.modelMapEmpty": { zh: "暂无映射", en: "No mappings" },
+        "api.modelMapSourcePh": { zh: "原模型名", en: "Source model" },
+        "api.modelMapTargetPh": { zh: "上游实际模型名", en: "Upstream model ID" }
     });
 })();
