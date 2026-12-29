@@ -277,7 +277,7 @@ class IsolatedMappingBase(unittest.TestCase):
             "API_PROVIDER_APIMART_KEY": "sk-apimart",
             "API_PROVIDER_GRSAI_KEY": "sk-grsai",
             "RUNNINGHUB_API_KEY": "sk-rh",
-            "RUNNINGHUB_WALLET_API_KEY": "sk-rh-wallet",
+            "RUNNINGHUB_WALLET_API_KEY": "placeholder",
             "ARK_API_KEY": "sk-ark",
             "MODELSCOPE_API_KEY": "sk-ms",
         }
