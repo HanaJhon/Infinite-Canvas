@@ -70,6 +70,7 @@ const parts = [
   grabDecl('const', 'NANO_BANANA_EXTREME_SIZES'),
   grabDecl('const', 'NANO_BANANA_3_SIZES'),
 ].join('\n')
+  + '\n' + grabFunc('smartRuleModel')
   + '\n' + grabFunc('isNanoBananaAutoRatioModel')
   + '\n' + grabFunc('isNanoBanana2SeriesModel')
   + '\n' + grabFunc('isNanoBanana3Model')
@@ -186,7 +187,7 @@ def main():
     canvas = io.open(os.path.join(ROOT, "static", "js", "smart-canvas.js"), encoding="utf-8").read()
     assert "nanoBanana3Has8k()" in canvas and "providerIsGrsaiChannel" in canvas
     # NB3 只开放「背景=透明」这一行，拆分图层入口也放给 NB3
-    assert "const nb3Only = isNanoBanana3Model(runSettings?.model);" in canvas
+    assert "const nb3Only = isNanoBanana3Model(runSettings?.model, providerId);" in canvas
     # 项目里的 GPT 式「拆分图层」门禁保持原样；NB3 走独立的官方图层拆分链路
     assert "if(isNanoBanana3Model(settings.model)) return true;" not in canvas
     assert "/api/nano-banana-3/split-layers" in canvas
@@ -194,7 +195,7 @@ def main():
     assert 'id="splitSubjectBtn"' in online_page and '/api/nano-banana-3/split-layers' in online_page
     assert 'function syncOnlineSplitBtn' in online_page and 'onlineFirstRefImage' in online_page
     # 只在「nano-banana-3 + 有参考图」时出现；模型/参考图变化都要重判
-    assert "onlineIsNano3Model(selectedModel) && !!onlineFirstRefImage()" in online_page
+    assert "onlineIsNano3Model(onlineRuleModel(selectedModel)) && !!onlineFirstRefImage()" in online_page
     assert 'try { syncOnlineSplitBtn(); } catch(e) {}' in online_page
     # 顶部菜单不再挂 NB3 入口，只在运行按钮左边留「主体拆分」
     assert "key:'nb3SplitLayers'" not in canvas
@@ -263,7 +264,7 @@ def main():
     # 8) 菜单标签走 i18n，不能把 key 直接画到按钮上
     i18n = io.open(os.path.join(ROOT, "static", "js", "i18n", "smart-canvas.js"), encoding="utf-8").read()
     assert '"smart.nb3SplitLayers"' in i18n, "缺少 smart.nb3SplitLayers 的中英文案"
-    assert "onlineNano3Has8k(model) ? ['1k', '2k', '4k', '8k']" in online
+    assert "return (onlineIsNano3Model(rule) && !onlineProviderIsGrsai()) ? ['1k', '2k', '4k', '8k'] : ['1k', '2k', '4k'];" in online
     # 默认模型就是 NB3 时，分辨率行也要随之重画（renderProviderControls 直接改 selectedModel）
     assert "if(typeof renderResRows === 'function') renderResRows();" in online
 

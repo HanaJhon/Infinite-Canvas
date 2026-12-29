@@ -592,7 +592,7 @@ class TestUpstreamModelUnchanged(IsolatedMappingBase):
         self.write_env("API_PROVIDER_STUB_KEY=sk-stub\n")
         self.write_provider(id="grsai", name="Grsai", base_url="https://grsai.example", model_map={"my-video": "agnes-video-2.5"})
         fake = self.install_fake_client()
-        payload = main.CanvasVideoRequest(prompt="hi", provider_id="grsai", model="my-video", resolution="4k", duration=99)
+        payload = main.CanvasVideoRequest(prompt="hi", provider_id="grsai", model="my-video", resolution="2k", duration=99)
         asyncio.run(main.canvas_video(payload))
         post = next(c for c in fake.calls if c["method"] == "POST")
         self.assertEqual(post["json"]["model"], "my-video")

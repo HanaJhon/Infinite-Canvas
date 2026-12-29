@@ -57,7 +57,7 @@ def main():
     # 2026-12-15：拆分模型可切换 —— nano-banana-3 走 nb3 一次出多层，其他模型走老链路逐层提取
     require("function splitLayersResolveImageSelection(" in js and "function splitLayersResolveRunConfig(" in js,
             "拆分模型选择解析缺失")
-    require("isNanoBanana3Model(img.model) ? {engine:'nb3'} : {engine:'auto'}" in js,
+    require("isNanoBanana3Model(img.model, img.provider_id) ? {engine:'nb3'} : {engine:'auto'}" in js,
             "拆分引擎没有按所选生图模型动态切换")
     require("function splitLayersDefaultImageSelection(" in js and "splitLayersDefaultImageSelection()" in js,
             "拆分默认模型没优先 nano-banana-3")
