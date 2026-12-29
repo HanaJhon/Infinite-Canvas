@@ -392,6 +392,17 @@
                             </div>
                             <div id="msLoraList" class="lora-list"></div>
                         </section>
+
+                        <section id="modelMapBlock" class="block">
+                            <div class="block-head">
+                                <div>
+                                    <div class="block-title" data-i18n="api.modelMapTitle">模型映射</div>
+                                    <div class="block-desc" data-i18n="api.modelMapDesc">仅发往上游时替换模型名；页面展示、历史记录与积分计费仍按原模型名。</div>
+                                </div>
+                                <button id="addModelMapBtn" class="ghost-btn" type="button" onclick="addModelMapRow()"><i data-lucide="plus" class="w-3.5 h-3.5"></i><span data-i18n="api.modelMapAdd">新增映射</span></button>
+                            </div>
+                            <div id="modelMapList" class="model-list"></div>
+                        </section>
                 </div>
             </main>
                 <main id="recommendContent" class="content recommend-content" hidden>

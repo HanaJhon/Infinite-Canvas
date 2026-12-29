@@ -76,6 +76,7 @@ let rhWorkflowEditorZoom = document.getElementById('rhWorkflowEditorZoom');
 const imageModelList = document.getElementById('imageModelList');
 const chatModelList = document.getElementById('chatModelList');
 const videoModelList = document.getElementById('videoModelList');
+const modelMapList = document.getElementById('modelMapList');
 const msLoraBlock = document.getElementById('msLoraBlock');
 const msLoraList = document.getElementById('msLoraList');
 const recommendApiOverlay = document.getElementById('recommendApiOverlay');
@@ -2526,6 +2527,7 @@ function renderEditor(){
     renderModels('image');
     renderModels('chat');
     renderModels('video');
+    renderModelMap();
     if(isModelScope) renderMsLoras();
     else if(msLoraList) msLoraList.innerHTML = '';
     renderProviderList();
@@ -3429,6 +3431,66 @@ function renderModels(kind){
     bindModelCreditInputs(list, kind);
     refreshIcons();
 }
+function modelMapRows(item){
+    if(!item) return [];
+    if(!Array.isArray(item._modelMapRows)){
+        const map = (item.model_map && typeof item.model_map === 'object') ? item.model_map : {};
+        item._modelMapRows = Object.keys(map).map(key => ({key, value:String(map[key] || '')}));
+    }
+    return item._modelMapRows;
+}
+function modelMapOptionsHtml(values){
+    return unique((values || []).map(v => String(v || '').trim()).filter(Boolean))
+        .map(v => `<option value="${escapeAttr(v)}"></option>`).join('');
+}
+function renderModelMap(){
+    if(!modelMapList) return;
+    const item = provider();
+    const rows = modelMapRows(item);
+    if(!rows.length){
+        modelMapList.innerHTML = `<div class="empty">${tr('api.modelMapEmpty')}</div>`;
+        return;
+    }
+    const sources = [...(item?.image_models || []), ...(item?.chat_models || []), ...(item?.video_models || [])];
+    const targets = [...lastFetchedAll, ...rows.map(row => row.value)];
+    modelMapList.innerHTML = rows.map((row, index) => `
+        <div class="model-row model-map-row">
+            <div class="model-id-field"><input list="modelMapSourceOptions" value="${escapeAttr(row.key)}" placeholder="${escapeAttr(tr('api.modelMapSourcePh'))}" oninput="updateModelMapRow(${index}, 'key', this.value)"></div>
+            <div class="model-id-field"><input list="modelMapTargetOptions" value="${escapeAttr(row.value)}" placeholder="${escapeAttr(tr('api.modelMapTargetPh'))}" oninput="updateModelMapRow(${index}, 'value', this.value)"></div>
+            <button class="icon-btn" type="button" onclick="removeModelMapRow(${index})" title="${escapeAttr(tr('api.delete'))}"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+        </div>`).join('')
+        + `<datalist id="modelMapSourceOptions">${modelMapOptionsHtml(sources)}</datalist>`
+        + `<datalist id="modelMapTargetOptions">${modelMapOptionsHtml(targets)}</datalist>`;
+    refreshIcons();
+}
+function addModelMapRow(){
+    const item = provider();
+    if(!item) return;
+    modelMapRows(item).push({key:'', value:''});
+    renderModelMap();
+}
+function updateModelMapRow(index, field, value){
+    const item = provider();
+    const rows = modelMapRows(item);
+    if(!rows[index]) return;
+    rows[index][field] = value;
+}
+function removeModelMapRow(index){
+    const item = provider();
+    const rows = modelMapRows(item);
+    rows.splice(index, 1);
+    renderModelMap();
+}
+function normalizedModelMap(item){
+    const rows = modelMapRows(item);
+    const out = {};
+    rows.forEach(row => {
+        const key = String(row.key || '').trim();
+        const value = String(row.value || '').trim();
+        if(key && value) out[key] = value;
+    });
+    return out;
+}
 function msLoraTargetOptions(selected){
     const item = provider();
     const models = unique([selected, ...MS_BUILTIN_IMAGE_MODELS, ...((item?.image_models) || [])]);
@@ -3669,6 +3731,14 @@ function updateModel(kind, index, value){
             if(newName && label && label !== newName) item.model_names[newName] = label;
         }
     }
+    if(oldName && newName && oldName !== newName && item.model_map && typeof item.model_map === 'object'
+            && Object.prototype.hasOwnProperty.call(item.model_map, oldName) && !Object.prototype.hasOwnProperty.call(item.model_map, newName)){
+        item.model_map[newName] = item.model_map[oldName];
+        delete item.model_map[oldName];
+        if(Array.isArray(item._modelMapRows)){
+            item._modelMapRows.forEach(row => { if(row.key === oldName) row.key = newName; });
+        }
+    }
     // 重命名时迁移该模型的积分单价（m21440：单价按「供应商::模型」存，同名模型在不同 API 下各自独立）
     if(oldName && newName && oldName !== newName && typeof modelCreditsMap === 'function'){
         const credits = modelCreditsMap();
@@ -3788,6 +3858,7 @@ async function saveProviders(){
             if(raw && label && label !== raw) modelNameMap[raw] = label;
         });
         item.model_names = modelNameMap;
+        item.model_map = normalizedModelMap(item);
         item.rh_apps = normalizeRhEntries(item.rh_apps || [], 'app');
         item.rh_workflows = normalizeRhEntries(item.rh_workflows || [], 'workflow');
         item.ms_loras = (Array.isArray(item.ms_loras) ? item.ms_loras : []).map(lora => ({
@@ -3824,6 +3895,7 @@ async function saveProviders(){
                 video_models:item.video_models || [],
                 model_names:(item.model_names && typeof item.model_names === 'object') ? item.model_names : {},
                 model_protocols:(item.model_protocols && typeof item.model_protocols === 'object') ? item.model_protocols : {},
+                model_map:(item.model_map && typeof item.model_map === 'object') ? item.model_map : {},
                 ms_loras:item.id === 'modelscope' ? (item.ms_loras || []) : [],
                 ms_defaults_version:item.id === 'modelscope' ? (item.ms_defaults_version || 1) : 0,
                 rh_apps:item.id === 'runninghub' ? (item.rh_apps || []) : [],
@@ -4088,4 +4160,3 @@ function loadModelCredits(){
 if(document.getElementById('providerList')){
     loadModelCredits();
 }
-
